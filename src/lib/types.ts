@@ -4,6 +4,8 @@ export type StageLayout = 9 | 12 | 2;
 
 export type SeatMode = 'free' | 'approval';
 
+export type AudioQualityMode = 'normal' | 'hq';
+
 export type SlowModeSec = 0 | 5 | 10;
 
 export type ThemeId = 'midnight' | 'cyber' | 'velvet' | 'ocean' | 'aurora';
@@ -179,6 +181,7 @@ export interface SoundboardEvent {
 }
 
 export interface WebRTCSignalPayload {
+  signalId?: string;
   fromId: string;
   toId: string;
   kind: 'offer' | 'answer' | 'ice' | 'request-audio';
@@ -193,6 +196,8 @@ export interface RoomSnapshot {
   themeId: ThemeId;
   layout: StageLayout;
   seatMode: SeatMode;
+  audioMode: AudioQualityMode;
+  autoHqQuality: boolean;
   hasPasscode: boolean;
   passcode?: string | null; // only populated for owner in sanitized view
   heatScore: number;
@@ -254,7 +259,7 @@ export interface RoomActionPayload {
     | { type: 'kick_user'; userId: string }
     | { type: 'ban_user'; userId: string }
     | { type: 'unban_user'; userId: string }
-    | { type: 'update_settings'; title?: string; welcomeMessage?: string; rules?: string[]; themeId?: ThemeId; layout?: StageLayout; seatMode?: SeatMode; passcode?: string | null; soundboardEnabledForGuests?: boolean; slowModeSec?: SlowModeSec; textChatMuted?: boolean }
+    | { type: 'update_settings'; title?: string; welcomeMessage?: string; rules?: string[]; themeId?: ThemeId; layout?: StageLayout; seatMode?: SeatMode; audioMode?: AudioQualityMode; autoHqQuality?: boolean; passcode?: string | null; soundboardEnabledForGuests?: boolean; slowModeSec?: SlowModeSec; textChatMuted?: boolean }
     | { type: 'set_event_banner'; title: string; scheduledFor: string }
     | { type: 'clear_event_banner' }
     | { type: 'send_chat'; text: string }

@@ -3,13 +3,19 @@ import type { SoundEffectId } from '../types';
 
 let sharedCtx: AudioContext | null = null;
 let noiseBuffer: AudioBuffer | null = null;
+let sfxLimiter: DynamicsCompressorNode | null = null;
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (!sharedCtx) {
+  if (!sharedCtx || sharedCtx.state === 'closed') {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return null;
-    sharedCtx = new AudioCtx();
+    try {
+      sharedCtx = new AudioCtx({ latencyHint: 'interactive' });
+    } catch {
+      sharedCtx = new AudioCtx();
+    }
+    sfxLimiter = null;
   }
   return sharedCtx;
 }
@@ -32,6 +38,20 @@ export function isAudioSuspended(): boolean {
   return Boolean(ctx && ctx.state === 'suspended');
 }
 
+function getSfxDestination(ctx: AudioContext): AudioNode {
+  if (!sfxLimiter) {
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -10;
+    comp.knee.value = 8;
+    comp.ratio.value = 6;
+    comp.attack.value = 0.004;
+    comp.release.value = 0.12;
+    comp.connect(ctx.destination);
+    sfxLimiter = comp;
+  }
+  return sfxLimiter;
+}
+
 function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
   if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) return noiseBuffer;
   const length = ctx.sampleRate * 1.5;
@@ -45,6 +65,7 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
 }
 
 export function playSoundEffect(effectId: SoundEffectId, volume = 0.75): void {
+  if (volume <= 0.005) return;
   const ctx = getAudioContext();
   if (!ctx) return;
   if (ctx.state === 'suspended') {
@@ -52,8 +73,8 @@ export function playSoundEffect(effectId: SoundEffectId, volume = 0.75): void {
   }
   const now = ctx.currentTime;
   const master = ctx.createGain();
-  master.gain.value = Math.max(0.01, Math.min(1, volume)) * 0.75;
-  master.connect(ctx.destination);
+  master.gain.value = Math.max(0.01, Math.min(1, volume)) * 0.78;
+  master.connect(getSfxDestination(ctx));
 
   const noise = getNoiseBuffer(ctx);
 
@@ -278,16 +299,30 @@ const TRACK_PATTERNS: Record<string, { chords: number[][]; bass: number[]; style
 export class MusicSynthEngine {
   private timer: number | null = null;
   private gainNode: GainNode | null = null;
+  private lpNode: BiquadFilterNode | null = null;
+  private limiterNode: DynamicsCompressorNode | null = null;
   private currentTrackId: string | null = null;
   private step = 0;
   private volume = 0.45;
+  private ducked = false;
   private playing = false;
+
+  private applyGain(rampSec = 0.08): void {
+    if (!this.gainNode) return;
+    const duckFactor = this.ducked ? 0.48 : 1.0;
+    const target = this.volume * 0.34 * duckFactor;
+    this.gainNode.gain.setTargetAtTime(target, this.gainNode.context.currentTime, rampSec);
+  }
 
   setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
-    if (this.gainNode) {
-      this.gainNode.gain.setTargetAtTime(this.volume * 0.34, this.gainNode.context.currentTime, 0.05);
-    }
+    this.applyGain(0.05);
+  }
+
+  setDucking(ducked: boolean): void {
+    if (this.ducked === ducked) return;
+    this.ducked = ducked;
+    this.applyGain(ducked ? 0.07 : 0.42);
   }
 
   start(trackId: string, elapsedSec = 0): void {
@@ -304,13 +339,22 @@ export class MusicSynthEngine {
     this.playing = true;
 
     const gain = ctx.createGain();
-    gain.gain.value = this.volume * 0.34;
+    gain.gain.value = this.volume * 0.34 * (this.ducked ? 0.48 : 1.0);
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = pattern.style === 'lofi' ? 1400 : pattern.style === 'synth' ? 2800 : 2100;
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -12;
+    limiter.knee.value = 10;
+    limiter.ratio.value = 4;
+    limiter.attack.value = 0.006;
+    limiter.release.value = 0.16;
     gain.connect(lp);
-    lp.connect(ctx.destination);
+    lp.connect(limiter);
+    limiter.connect(ctx.destination);
     this.gainNode = gain;
+    this.lpNode = lp;
+    this.limiterNode = limiter;
 
     const beatMs = Math.round((60 / track.bpm) * 1000);
     const stepMs = Math.round(beatMs / 2); // eighth-note grid
@@ -416,14 +460,18 @@ export class MusicSynthEngine {
       window.clearInterval(this.timer);
       this.timer = null;
     }
-    if (this.gainNode) {
-      try {
-        this.gainNode.disconnect();
-      } catch {
-        // Ignore
+    for (const node of [this.gainNode, this.lpNode, this.limiterNode]) {
+      if (node) {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore
+        }
       }
-      this.gainNode = null;
     }
+    this.gainNode = null;
+    this.lpNode = null;
+    this.limiterNode = null;
   }
 
   isRunning(trackId?: string): boolean {

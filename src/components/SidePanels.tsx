@@ -8,7 +8,9 @@ import {
   Lock,
   Mic,
   MicOff,
+  Radio,
   Shield,
+  Sparkles,
   Swords,
   UserMinus,
   UserPlus,
@@ -16,7 +18,7 @@ import {
 } from 'lucide-react';
 import { getVipFrameStyle } from '@/lib/avatars';
 import { ROLE_ORDER, ROOM_THEMES } from '@/lib/constants';
-import type { Participant, RoomRole, RoomSnapshot, SlowModeSec, StageLayout, ThemeId } from '@/lib/types';
+import type { AudioQualityMode, Participant, RoomRole, RoomSnapshot, SlowModeSec, StageLayout, ThemeId } from '@/lib/types';
 import { AvatarSvg } from './AvatarSvg';
 
 function sortParticipants(list: Participant[]): Participant[] {
@@ -385,6 +387,60 @@ export function RoomSettingsPanel({ room, me, onAction, onOpenDemoLab }: RoomSet
               {layout === 2 ? '2-Seat Duo' : `${layout}-Seat`}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Room Audio Quality Mode: Normal vs High Quality + Auto-HQ */}
+      <div className="audio-mode-card">
+        <div className="field-label" style={{ marginBottom: 6 }}>
+          <span>Room Audio Mode</span>
+          <span style={{ color: room.autoHqQuality ? '#34d399' : '#bae6fd', textTransform: 'none', fontWeight: 700 }}>
+            {room.autoHqQuality ? 'Auto-HQ Active' : room.audioMode === 'hq' ? 'HD 48kHz' : 'Normal 24kHz'}
+          </span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+          {([
+            { id: 'normal' as AudioQualityMode, title: 'Normal Mode', sub: '24kHz • 32 kbps', autoHq: false },
+            { id: 'hq' as AudioQualityMode, title: 'High Quality', sub: '48kHz HD • 128 kbps', autoHq: true },
+          ]).map((opt) => {
+            const selected = room.audioMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={!isDeputyOrOwner}
+                className={`audio-mode-btn ${selected ? (opt.id === 'hq' ? 'active-hq' : 'active-normal') : ''}`}
+                onClick={() =>
+                  onAction({
+                    type: 'update_settings',
+                    audioMode: opt.id,
+                    autoHqQuality: opt.autoHq,
+                  })
+                }
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 800 }}>
+                  {opt.id === 'hq' ? <Sparkles size={12} color="#34d399" /> : <Radio size={12} color="#93c5fd" />}
+                  {opt.title}
+                </span>
+                <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{opt.sub}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="switch-row" style={{ marginTop: 8, padding: '8px 10px' }}>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700 }}>Auto-Convert to High Quality</div>
+            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Automatically upgrades voice to 48kHz HD on healthy links</div>
+          </div>
+          <button
+            type="button"
+            disabled={!isDeputyOrOwner}
+            className={`switch-btn ${room.autoHqQuality ? 'on' : ''}`}
+            onClick={() => onAction({ type: 'update_settings', autoHqQuality: !room.autoHqQuality })}
+            aria-label="Toggle auto-convert to high quality audio"
+          >
+            <span className="switch-knob" />
+          </button>
         </div>
       </div>
 

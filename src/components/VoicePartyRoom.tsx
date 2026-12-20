@@ -15,6 +15,7 @@ import {
   MicOff,
   Minimize2,
   Music,
+  Radio,
   Settings,
   Sliders,
   Sparkles,
@@ -31,7 +32,7 @@ import {
   resumeAudioContext,
 } from '@/lib/client/audio-engine';
 import { RoomTransport } from '@/lib/client/room-transport';
-import { WebRTCVoiceEngine } from '@/lib/client/webrtc-engine';
+import { WebRTCVoiceEngine, type AudioDiagnostics } from '@/lib/client/webrtc-engine';
 import {
   DEFAULT_ROOM_ID,
   SOUNDBOARD_COOLDOWN_MS,
@@ -39,6 +40,7 @@ import {
   getThemeConfig,
 } from '@/lib/constants';
 import type {
+  AudioQualityMode,
   ConnectionStatus,
   GiftPayload,
   Participant,
@@ -118,6 +120,12 @@ export function VoicePartyRoom() {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [voiceVolume, setVoiceVolume] = useState(0.9);
   const [musicVolume, setMusicVolume] = useState(0.4);
+  const [sfxVolume, setSfxVolume] = useState(0.75);
+  const [musicDucking, setMusicDucking] = useState(true);
+  const [studioEnhancer, setStudioEnhancer] = useState(true);
+  const [localAudioModeOverride, setLocalAudioModeOverride] = useState<AudioQualityMode | null>(null);
+  const [localAutoHqOverride, setLocalAutoHqOverride] = useState<boolean | null>(null);
+  const [audioDiagnostics, setAudioDiagnostics] = useState<AudioDiagnostics | null>(null);
   const [echoCancellation, setEchoCancellation] = useState(true);
   const [noiseSuppression, setNoiseSuppression] = useState(true);
   const [autoGainControl, setAutoGainControl] = useState(true);
@@ -144,6 +152,8 @@ export function VoicePartyRoom() {
   const customAudioUrlRef = useRef<string | null>(null);
   const musicVolumeRef = useRef(musicVolume);
   musicVolumeRef.current = musicVolume;
+  const sfxVolumeRef = useRef(sfxVolume);
+  sfxVolumeRef.current = sfxVolume;
 
   const pushToast = useCallback((message: string, level: ToastItem['level'] = 'info') => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
@@ -214,6 +224,9 @@ export function VoicePartyRoom() {
     setModal(null);
     setAutoChatEnabled(false);
     setAudioLevels({});
+    setAudioDiagnostics(null);
+    setLocalAudioModeOverride(null);
+    setLocalAutoHqOverride(null);
     setActiveReactions([]);
     setVipBanner(null);
     setGiftBanner(null);
@@ -234,7 +247,7 @@ export function VoicePartyRoom() {
           }, 2700);
           break;
         case 'soundboard':
-          playSoundEffect(ev.sfx.effectId, Math.max(0.25, musicVolumeRef.current + 0.3));
+          playSoundEffect(ev.sfx.effectId, sfxVolumeRef.current);
           pushToast(`${ev.sfx.userName} played ${ev.sfx.effectId}!`, 'info');
           break;
         case 'vip_entrance':
@@ -326,6 +339,7 @@ export function VoicePartyRoom() {
         onAutoplayBlocked: () => setAutoplayBlocked(true),
         onMicError: (msg) => pushToast(msg, 'warn'),
         onLevels: (lv) => setAudioLevels(lv),
+        onDiagnostics: (diag) => setAudioDiagnostics(diag),
       });
       webrtcRef.current = rtc;
       await rtc.updateSettings({
@@ -335,6 +349,9 @@ export function VoicePartyRoom() {
         micDeviceId,
         outputDeviceId,
         voiceVolume,
+        roomAudioMode: 'hq',
+        autoHqQuality: true,
+        studioEnhancer,
       });
 
       const res = await transport.sendAction(
@@ -373,7 +390,7 @@ export function VoicePartyRoom() {
       } catch {
         // Ignore
       }
-      pushToast(`Joined ${targetRoomId} as silent listener. Tap any open seat to speak!`, 'success');
+      pushToast(`Joined ${targetRoomId} in Auto-HD audio mode. Tap any open seat to speak!`, 'success');
     },
     [
       autoGainControl,
@@ -384,6 +401,7 @@ export function VoicePartyRoom() {
       noiseSuppression,
       outputDeviceId,
       pushToast,
+      studioEnhancer,
       voiceVolume,
     ],
   );
@@ -407,13 +425,39 @@ export function VoicePartyRoom() {
   // Strict Audio Role Separation: activate mic ONLY when seated!
   const isSeated = me?.seatIndex !== null && me?.seatIndex !== undefined;
   const isMuted = Boolean(me && (me.isSelfMuted || me.mutedByStaff));
+  const isDeputyOrOwner = me?.role === 'owner' || me?.role === 'deputy';
+  const effectiveRoomAudioMode: AudioQualityMode = isDeputyOrOwner
+    ? (room?.audioMode ?? 'hq')
+    : (localAudioModeOverride ?? room?.audioMode ?? 'hq');
+  const effectiveAutoHq: boolean = isDeputyOrOwner
+    ? (room?.autoHqQuality ?? true)
+    : (localAutoHqOverride ?? room?.autoHqQuality ?? true);
+
+  // Resume AudioContext & wake Studio FX / remote audios on any user interaction inside room
+  useEffect(() => {
+    if (!inRoom) return;
+    const unlock = () => {
+      void resumeAudioContext().then((ok) => {
+        if (ok) {
+          setAutoplayBlocked(false);
+          void webrtcRef.current?.onAudioUnlocked();
+        }
+      });
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [inRoom]);
 
   useEffect(() => {
     if (!inRoom || !webrtcRef.current) return;
     void webrtcRef.current.updateRoleAndMute(isSeated, isMuted);
   }, [inRoom, isSeated, isMuted]);
 
-  // Sync audio processing settings
+  // Sync audio processing settings & room audio quality mode
   useEffect(() => {
     musicSynthRef.current?.setVolume(musicVolume);
     if (customAudioRef.current) {
@@ -426,8 +470,44 @@ export function VoicePartyRoom() {
       micDeviceId,
       outputDeviceId,
       voiceVolume,
+      roomAudioMode: effectiveRoomAudioMode,
+      autoHqQuality: effectiveAutoHq,
+      studioEnhancer,
     });
-  }, [autoGainControl, echoCancellation, micDeviceId, musicVolume, noiseSuppression, outputDeviceId, voiceVolume]);
+  }, [
+    autoGainControl,
+    echoCancellation,
+    effectiveAutoHq,
+    effectiveRoomAudioMode,
+    micDeviceId,
+    musicVolume,
+    noiseSuppression,
+    outputDeviceId,
+    studioEnhancer,
+    voiceVolume,
+  ]);
+
+  // Auto music ducking when seated speakers are actively speaking
+  useEffect(() => {
+    if (!inRoom || !room || !room.music.isPlaying || !musicDucking) {
+      musicSynthRef.current?.setDucking(false);
+      if (customAudioRef.current) {
+        customAudioRef.current.volume = Math.max(0, Math.min(1, musicVolume));
+      }
+      return;
+    }
+    const anyoneSpeaking = Object.values(room.participants).some(
+      (p) =>
+        p.seatIndex !== null &&
+        !p.isSelfMuted &&
+        !p.mutedByStaff &&
+        (Boolean(p.isBot && p.botSpeaking) || (audioLevels[p.id] ?? 0) > 0.1),
+    );
+    musicSynthRef.current?.setDucking(anyoneSpeaking);
+    if (customAudioRef.current) {
+      customAudioRef.current.volume = Math.max(0, Math.min(1, musicVolume * (anyoneSpeaking ? 0.48 : 1)));
+    }
+  }, [audioLevels, inRoom, musicDucking, musicVolume, room]);
 
   // Sync room music playback engine
   useEffect(() => {
@@ -483,6 +563,29 @@ export function VoicePartyRoom() {
     [me?.role, room],
   );
 
+  const handleRoomAudioModeChange = useCallback(
+    (patch: { audioMode?: AudioQualityMode; autoHqQuality?: boolean }) => {
+      if (isDeputyOrOwner) {
+        setLocalAudioModeOverride(null);
+        setLocalAutoHqOverride(null);
+        void sendRoomAction({ type: 'update_settings', ...patch });
+        if (patch.audioMode) {
+          pushToast(
+            patch.audioMode === 'hq'
+              ? 'Room audio switched to High Quality (48kHz HD Opus).'
+              : 'Room audio switched to Normal Mode (24kHz Data Saver).',
+            'success',
+          );
+        }
+      } else {
+        if (patch.audioMode !== undefined) setLocalAudioModeOverride(patch.audioMode);
+        if (patch.autoHqQuality !== undefined) setLocalAutoHqOverride(patch.autoHqQuality);
+        pushToast('Applied locally to your audio stream (Host controls room default).', 'info');
+      }
+    },
+    [isDeputyOrOwner, pushToast, sendRoomAction],
+  );
+
   // Auto-Chatter Simulation Loop (Demo Lab)
   useEffect(() => {
     if (!autoChatEnabled || !inRoom) return;
@@ -501,7 +604,10 @@ export function VoicePartyRoom() {
       pushToast('Your mic is currently muted by room staff.', 'warn');
       return;
     }
-    void sendRoomAction({ type: 'toggle_self_mute', muted: !me.isSelfMuted });
+    const nextMuted = !me.isSelfMuted;
+    // Instant local hardware/processed mute before server round-trip
+    webrtcRef.current?.setImmediateMute(nextMuted);
+    void sendRoomAction({ type: 'toggle_self_mute', muted: nextMuted });
   }, [me, pushToast, sendRoomAction]);
 
   // Desktop keyboard shortcut `M` to mute/unmute when not typing
@@ -522,13 +628,13 @@ export function VoicePartyRoom() {
 
   const handleEnableAudio = async () => {
     const ok = await resumeAudioContext();
-    await webrtcRef.current?.unlockAllRemoteAudio();
+    await webrtcRef.current?.onAudioUnlocked();
     if (customAudioRef.current && room?.music.isPlaying && room.music.trackId.startsWith('custom:')) {
       await customAudioRef.current.play().catch(() => {});
     }
     if (ok) {
       setAutoplayBlocked(false);
-      pushToast('Live audio enabled!', 'success');
+      pushToast('Live HD audio enabled!', 'success');
     }
   };
 
@@ -822,6 +928,23 @@ export function VoicePartyRoom() {
               >
                 <Users size={10} /> {onlineCount}
               </button>
+              <button
+                type="button"
+                className={`meta-pill ${(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? 'audio-hq' : 'audio-normal'}`}
+                onClick={() => setModal('audio')}
+                title="Room audio quality mode (tap to change)"
+              >
+                {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? (
+                  <Sparkles size={10} />
+                ) : (
+                  <Radio size={10} />
+                )}
+                {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq'
+                  ? effectiveAutoHq
+                    ? 'HD AUTO'
+                    : 'HD 48k'
+                  : 'Normal'}
+              </button>
             </div>
           </header>
 
@@ -908,6 +1031,23 @@ export function VoicePartyRoom() {
                 </div>
 
                 <div className="dock-group">
+                  <button
+                    type="button"
+                    className={`meta-pill ${(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? 'audio-hq' : 'audio-normal'}`}
+                    onClick={() => setModal('audio')}
+                    title="Click to switch between Normal & High Quality audio modes"
+                  >
+                    {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? (
+                      <Sparkles size={10} />
+                    ) : (
+                      <Radio size={10} />
+                    )}
+                    {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq'
+                      ? effectiveAutoHq
+                        ? 'HD 48k AUTO'
+                        : 'HD 48k'
+                      : 'Normal 24k'}
+                  </button>
                   <span
                     className="meta-pill"
                     style={{
@@ -1120,22 +1260,33 @@ export function VoicePartyRoom() {
 
       {modal === 'audio' && (
         <AudioSettingsModal
+          roomAudioMode={effectiveRoomAudioMode}
+          autoHqQuality={effectiveAutoHq}
+          canEditRoomMode={isDeputyOrOwner}
+          diagnostics={audioDiagnostics}
           micLevel={audioLevels[clientId] ?? 0}
           echoCancellation={echoCancellation}
           noiseSuppression={noiseSuppression}
           autoGainControl={autoGainControl}
+          studioEnhancer={studioEnhancer}
+          musicDucking={musicDucking}
           micDeviceId={micDeviceId}
           outputDeviceId={outputDeviceId}
           voiceVolume={voiceVolume}
           musicVolume={musicVolume}
+          sfxVolume={sfxVolume}
+          onRoomAudioModeChange={handleRoomAudioModeChange}
           onChange={(patch) => {
             if (typeof patch.echoCancellation === 'boolean') setEchoCancellation(patch.echoCancellation);
             if (typeof patch.noiseSuppression === 'boolean') setNoiseSuppression(patch.noiseSuppression);
             if (typeof patch.autoGainControl === 'boolean') setAutoGainControl(patch.autoGainControl);
+            if (typeof patch.studioEnhancer === 'boolean') setStudioEnhancer(patch.studioEnhancer);
+            if (typeof patch.musicDucking === 'boolean') setMusicDucking(patch.musicDucking);
             if (typeof patch.micDeviceId === 'string') setMicDeviceId(patch.micDeviceId);
             if (typeof patch.outputDeviceId === 'string') setOutputDeviceId(patch.outputDeviceId);
             if (typeof patch.voiceVolume === 'number') setVoiceVolume(patch.voiceVolume);
             if (typeof patch.musicVolume === 'number') setMusicVolume(patch.musicVolume);
+            if (typeof patch.sfxVolume === 'number') setSfxVolume(patch.sfxVolume);
           }}
           onClose={() => setModal(null)}
         />

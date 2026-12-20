@@ -13,6 +13,7 @@ import {
 } from '../constants';
 import { AVATAR_PRESETS } from '../avatars';
 import type {
+  AudioQualityMode,
   ChatMessage,
   Participant,
   RoomActionPayload,
@@ -99,6 +100,8 @@ export function createInitialRoom(rawRoomId: string, opts?: { title?: string; ow
     themeId: 'midnight',
     layout: 9,
     seatMode: 'free',
+    audioMode: 'hq',
+    autoHqQuality: true,
     hasPasscode: Boolean(opts?.passcode && /^\d{4}$/.test(opts.passcode)),
     passcode: opts?.passcode && /^\d{4}$/.test(opts.passcode) ? opts.passcode : null,
     heatScore: isDefault ? 1280 : 100,
@@ -150,6 +153,8 @@ export function sanitizeRoomForUser(room: RoomSnapshot, viewerId?: string): Room
   const isOwner = viewerId && room.ownerId === viewerId;
   return {
     ...room,
+    audioMode: room.audioMode ?? 'hq',
+    autoHqQuality: room.autoHqQuality ?? true,
     passcode: isOwner ? room.passcode ?? null : null,
     hasPasscode: Boolean(room.passcode),
     participants: { ...room.participants },
@@ -740,9 +745,9 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
           return { ok: false, error: 'Only the Room Owner can change title, theme, passcode, or guest soundboard.' };
         }
       }
-      if (action.layout !== undefined || action.seatMode !== undefined) {
+      if (action.layout !== undefined || action.seatMode !== undefined || action.audioMode !== undefined || action.autoHqQuality !== undefined) {
         if (!isDeputyOrHigher(actor.role)) {
-          return { ok: false, error: 'Only Owner or Deputy can change seat layout or mic mode.' };
+          return { ok: false, error: 'Only Owner or Deputy can change seat layout, mic mode, or audio quality mode.' };
         }
       }
 
@@ -780,6 +785,23 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
       if (action.seatMode !== undefined && action.seatMode !== room.seatMode) {
         room.seatMode = action.seatMode;
         pushSystemLog(room, `${actor.name} set mic mode to ${action.seatMode === 'free' ? 'Free-Mic' : 'Approval Queue'}.`);
+      }
+      if (action.audioMode !== undefined) {
+        const validMode: AudioQualityMode = action.audioMode === 'normal' ? 'normal' : 'hq';
+        if (validMode !== room.audioMode) {
+          room.audioMode = validMode;
+          pushSystemLog(
+            room,
+            `${actor.name} switched Room Audio to ${validMode === 'hq' ? 'High Quality (48kHz HD Opus)' : 'Normal (24kHz Data Saver)'}.`,
+          );
+        }
+      }
+      if (action.autoHqQuality !== undefined && action.autoHqQuality !== room.autoHqQuality) {
+        room.autoHqQuality = Boolean(action.autoHqQuality);
+        pushSystemLog(
+          room,
+          `${actor.name} turned Auto-Convert to High Quality ${room.autoHqQuality ? 'ON' : 'OFF'}.`,
+        );
       }
       if (action.passcode !== undefined) {
         if (!action.passcode) {

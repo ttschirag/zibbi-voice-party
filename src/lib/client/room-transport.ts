@@ -115,6 +115,7 @@ export class RoomTransport {
       ws.onopen = () => {
         window.clearTimeout(openTimeout);
         this.wsAttempts = 0;
+        this.lastTs = Date.now();
         this.stopPolling();
         this.setStatus('ws');
       };
@@ -265,12 +266,13 @@ export class RoomTransport {
   }
 
   sendSignal(signal: Omit<WebRTCSignalPayload, 'fromId'>): void {
-    const full: WebRTCSignalPayload = { ...signal, fromId: this.clientId };
-    // Instant local tab delivery via BroadcastChannel
+    const signalId = signal.signalId || `sig_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const full: WebRTCSignalPayload = { ...signal, signalId, fromId: this.clientId };
+    // Instant local tab delivery via BroadcastChannel (deduped via signalId on server relay)
     if (this.bc) {
       this.bc.postMessage({
         type: 'signal',
-        eventId: `sig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        eventId: signalId,
         roomId: this.roomId,
         signal: full,
       } satisfies ServerEvent);

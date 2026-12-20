@@ -181,7 +181,7 @@ export async function relaySignal(roomId: string, signal: WebRTCSignalPayload): 
   const rt = await ensureRoom(id);
   const ev: ServerEvent = {
     type: 'signal',
-    eventId: makeId('sig'),
+    eventId: signal.signalId || makeId('sig'),
     roomId: id,
     signal,
   };

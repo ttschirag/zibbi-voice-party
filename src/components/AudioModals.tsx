@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  Activity,
   FlaskConical,
   Gift,
   Lock,
@@ -10,6 +11,7 @@ import {
   Music,
   Pause,
   Play,
+  Radio,
   SkipBack,
   SkipForward,
   Sliders,
@@ -20,8 +22,9 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import type { AudioDiagnostics } from '@/lib/client/webrtc-engine';
 import { BUILT_IN_TRACKS, SOUNDBOARD_COOLDOWN_MS, SOUNDBOARD_EFFECTS } from '@/lib/constants';
-import type { Participant, ReactionKind, RoomSnapshot, SeatState, SoundEffectId } from '@/lib/types';
+import type { AudioQualityMode, Participant, ReactionKind, RoomSnapshot, SeatState, SoundEffectId } from '@/lib/types';
 import { AvatarSvg } from './AvatarSvg';
 
 function ModalFrame({ title, icon, onClose, children }: { title: string; icon: React.ReactNode; onClose: () => void; children: React.ReactNode }) {
@@ -358,25 +361,41 @@ export function SoundboardModal({
 
 /* ---------- AUDIO SETTINGS MODAL ---------- */
 export function AudioSettingsModal({
+  roomAudioMode,
+  autoHqQuality,
+  canEditRoomMode,
+  diagnostics,
   micLevel,
   echoCancellation,
   noiseSuppression,
   autoGainControl,
+  studioEnhancer,
+  musicDucking,
   micDeviceId,
   outputDeviceId,
   voiceVolume,
   musicVolume,
+  sfxVolume,
+  onRoomAudioModeChange,
   onChange,
   onClose,
 }: {
+  roomAudioMode: AudioQualityMode;
+  autoHqQuality: boolean;
+  canEditRoomMode: boolean;
+  diagnostics: AudioDiagnostics | null;
   micLevel: number;
   echoCancellation: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
+  studioEnhancer: boolean;
+  musicDucking: boolean;
   micDeviceId: string;
   outputDeviceId: string;
   voiceVolume: number;
   musicVolume: number;
+  sfxVolume: number;
+  onRoomAudioModeChange: (patch: { audioMode?: AudioQualityMode; autoHqQuality?: boolean }) => void;
   onChange: (patch: Record<string, unknown>) => void;
   onClose: () => void;
 }) {
@@ -397,8 +416,124 @@ export function AudioSettingsModal({
     }
   }, []);
 
+  const effectiveMode = diagnostics?.effectiveMode ?? (autoHqQuality ? 'hq' : roomAudioMode);
+  const statusLabel = diagnostics?.isAutoUpgraded
+    ? 'Auto-Upgraded to HD'
+    : diagnostics?.isAutoDowngraded
+      ? 'Adaptive Normal (Auto-Recover)'
+      : effectiveMode === 'hq'
+        ? autoHqQuality
+          ? 'HD 48kHz • Auto-HQ'
+          : 'HD 48kHz Locked'
+        : 'Normal 24kHz';
+
   return (
     <ModalFrame title="Voice & Audio Settings" icon={<Sliders size={17} color="#22d3ee" />} onClose={onClose}>
+      {/* Room Audio Mode Selector */}
+      <div className="audio-mode-card">
+        <div className="field-label" style={{ marginBottom: 6 }}>
+          <span>Room Audio Mode</span>
+          <span
+            style={{
+              color: effectiveMode === 'hq' ? '#34d399' : '#93c5fd',
+              textTransform: 'none',
+              fontWeight: 700,
+              fontSize: 11,
+            }}
+          >
+            {statusLabel}
+          </span>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          {([
+            { id: 'normal' as AudioQualityMode, title: 'Normal Mode', sub: '24kHz • 32 kbps • Data Saver', autoHq: false },
+            { id: 'hq' as AudioQualityMode, title: 'High Quality', sub: '48kHz HD • 128 kbps • Stereo Opus', autoHq: true },
+          ]).map((opt) => {
+            const active = roomAudioMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className={`audio-mode-btn ${active ? (opt.id === 'hq' ? 'active-hq' : 'active-normal') : ''}`}
+                onClick={() =>
+                  onRoomAudioModeChange({
+                    audioMode: opt.id,
+                    autoHqQuality: opt.autoHq,
+                  })
+                }
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 800 }}>
+                  {opt.id === 'hq' ? <Sparkles size={13} color="#34d399" /> : <Radio size={13} color="#93c5fd" />}
+                  {opt.title}
+                </span>
+                <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{opt.sub}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="switch-row" style={{ marginTop: 8, padding: '8px 10px' }}>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700 }}>Auto-Convert to High Quality</div>
+            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              {canEditRoomMode
+                ? 'Synced for whole room • auto-upgrades to 48kHz HD'
+                : 'Local override • upgrades your voice to 48kHz HD'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`switch-btn ${autoHqQuality ? 'on' : ''}`}
+            onClick={() => onRoomAudioModeChange({ autoHqQuality: !autoHqQuality })}
+            aria-label="Toggle auto-convert to high quality"
+          >
+            <span className="switch-knob" />
+          </button>
+        </div>
+      </div>
+
+      {/* Live WebRTC Audio Diagnostics */}
+      <div className="list-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, fontWeight: 700 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Activity size={13} color={effectiveMode === 'hq' ? '#34d399' : '#38bdf8'} /> Live Audio Engine Stats
+          </span>
+          <span style={{ fontSize: 11, color: diagnostics?.studioFxActive ? '#fde047' : 'var(--text-muted)' }}>
+            {diagnostics?.studioFxActive ? 'Studio FX ON' : diagnostics?.micActive ? 'Raw Mic' : 'Listener Mode'}
+          </span>
+        </div>
+        <div className="diag-grid">
+          <div className="diag-cell">
+            <span className="diag-label">Codec</span>
+            <span className="diag-value">
+              Opus {diagnostics ? `${Math.round(diagnostics.sampleRateHz / 1000)}k` : effectiveMode === 'hq' ? '48k' : '24k'}
+            </span>
+          </div>
+          <div className="diag-cell">
+            <span className="diag-label">Bitrate</span>
+            <span className="diag-value">
+              {diagnostics?.liveBitrateKbps !== null && diagnostics?.liveBitrateKbps !== undefined
+                ? `${diagnostics.liveBitrateKbps} kbps`
+                : `~${diagnostics?.targetBitrateKbps ?? (effectiveMode === 'hq' ? 128 : 32)} kbps`}
+            </span>
+          </div>
+          <div className="diag-cell">
+            <span className="diag-label">Latency</span>
+            <span className="diag-value">
+              {diagnostics?.rttMs !== null && diagnostics?.rttMs !== undefined ? `${diagnostics.rttMs} ms` : '—'}
+            </span>
+          </div>
+          <div className="diag-cell">
+            <span className="diag-label">Loss / Peers</span>
+            <span className="diag-value">
+              {diagnostics?.packetLossPct !== null && diagnostics?.packetLossPct !== undefined ? `${diagnostics.packetLossPct}%` : '0%'} • {diagnostics?.connectedPeers ?? 0}/{diagnostics?.totalPeers ?? 0}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Live Mic Input Meter */}
       <div className="list-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
           <span>Live Mic Input Meter</span>
@@ -451,6 +586,7 @@ export function AudioSettingsModal({
         </select>
       </div>
 
+      {/* Independent Volume Mixers */}
       <div className="list-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
           <span>Voice Volume</span>
@@ -462,10 +598,17 @@ export function AudioSettingsModal({
           <span>{Math.round(musicVolume * 100)}%</span>
         </div>
         <input type="range" min={0} max={100} value={Math.round(musicVolume * 100)} className="range-slider" onChange={(e) => onChange({ musicVolume: Number(e.target.value) / 100 })} />
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
+          <span>Soundboard SFX Volume</span>
+          <span>{Math.round(sfxVolume * 100)}%</span>
+        </div>
+        <input type="range" min={0} max={100} value={Math.round(sfxVolume * 100)} className="range-slider" onChange={(e) => onChange({ sfxVolume: Number(e.target.value) / 100 })} />
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         {[
+          { key: 'studioEnhancer', label: 'Studio Voice Enhancer (HQ)', desc: 'High-pass filter, vocal presence EQ & soft limiter', val: studioEnhancer },
+          { key: 'musicDucking', label: 'Auto Music Ducking', desc: 'Smoothly lowers music while speakers are talking', val: musicDucking },
           { key: 'echoCancellation', label: 'Echo Cancellation', desc: 'Prevents speaker feedback loops', val: echoCancellation },
           { key: 'noiseSuppression', label: 'Noise Suppression', desc: 'Reduces fan and room background noise', val: noiseSuppression },
           { key: 'autoGainControl', label: 'Auto Gain Control', desc: 'Levels soft & loud voices automatically', val: autoGainControl },
