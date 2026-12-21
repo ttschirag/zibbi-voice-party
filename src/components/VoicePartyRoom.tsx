@@ -7,18 +7,26 @@ import {
   Copy,
   Flame,
   FlaskConical,
+  Gift,
   Heart,
+  Home,
   Link2,
   LogOut,
+  Menu,
   MessageCircle,
   Mic,
   MicOff,
   Minimize2,
+  MoreHorizontal,
   Music,
-  Radio,
+  Palette,
+  Plus,
+  Send,
   Settings,
   Sliders,
+  Smile,
   Sparkles,
+  Trash2,
   Users,
   Volume2,
   WifiOff,
@@ -35,6 +43,8 @@ import { RoomTransport } from '@/lib/client/room-transport';
 import { WebRTCVoiceEngine, type AudioDiagnostics } from '@/lib/client/webrtc-engine';
 import {
   DEFAULT_ROOM_ID,
+  PARTY_STICKERS,
+  ROOM_THEMES,
   SOUNDBOARD_COOLDOWN_MS,
   formatRoomId,
   getThemeConfig,
@@ -51,16 +61,20 @@ import type {
   SeatState,
   ServerEvent,
   SoundEffectId,
+  ThemeId,
   VipEntranceEvent,
 } from '@/lib/types';
 import {
   AudioSettingsModal,
   DemoLabModal,
+  GiftModal,
   MusicModal,
+  RoomInfoModal,
   RulesModal,
   SeatActionModal,
   SoundboardModal,
 } from './AudioModals';
+import { AvatarSvg } from './AvatarSvg';
 import { ChatPanel } from './ChatPanel';
 import { EntryScreen } from './EntryScreen';
 import { FloatingMiniPlayer } from './FloatingMiniPlayer';
@@ -79,6 +93,8 @@ type ModalKind =
   | 'soundboard'
   | 'audio'
   | 'rules'
+  | 'info'
+  | 'gift'
   | 'demo'
   | 'seat'
   | 'mobile_tools'
@@ -94,6 +110,22 @@ function getOrCreateClientId(): string {
     window.sessionStorage.setItem('zibbi_client_id', id);
   }
   return id;
+}
+
+function burstParticles(emojis: string[]): void {
+  if (typeof document === 'undefined') return;
+  for (let i = 0; i < 16; i++) {
+    const p = document.createElement('div');
+    p.className = 'zibbi-particle';
+    p.textContent = emojis[i % emojis.length];
+    p.style.left = `${window.innerWidth / 2 + (Math.random() - 0.5) * 140}px`;
+    p.style.top = `${window.innerHeight / 2 + (Math.random() - 0.5) * 90}px`;
+    p.style.setProperty('--tx', `${(Math.random() - 0.5) * 320}px`);
+    p.style.setProperty('--ty', `${-120 - Math.random() * 200}px`);
+    p.style.setProperty('--rot', `${(Math.random() - 0.5) * 240}deg`);
+    document.body.appendChild(p);
+    window.setTimeout(() => p.remove(), 1350);
+  }
 }
 
 export function VoicePartyRoom() {
@@ -115,6 +147,14 @@ export function VoicePartyRoom() {
   const [activeTab, setActiveTab] = useState<'chat' | 'participants' | 'queue' | 'settings'>('chat');
   const [modal, setModal] = useState<ModalKind>(null);
   const [selectedSeatIndex, setSelectedSeatIndex] = useState<number | null>(null);
+  const [giftTargetId, setGiftTargetId] = useState<string | undefined>(undefined);
+  const [showThemePopover, setShowThemePopover] = useState(false);
+  const [localThemeOverride, setLocalThemeOverride] = useState<ThemeId | null>(null);
+
+  // Mobile unified composer state
+  const [mobComposerOpen, setMobComposerOpen] = useState(false);
+  const [mobText, setMobText] = useState('');
+  const [mobShowStickers, setMobShowStickers] = useState(false);
 
   const [audioLevels, setAudioLevels] = useState<Record<string, number>>({});
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
@@ -160,10 +200,9 @@ export function VoicePartyRoom() {
     setToasts((prev) => [...prev.slice(-3), { id, message, level }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3400);
+    }, 3200);
   }, []);
 
-  // Load client identity & preferences on mount
   useEffect(() => {
     const cid = getOrCreateClientId();
     setClientId(cid);
@@ -195,7 +234,6 @@ export function VoicePartyRoom() {
 
   const me: Participant | undefined = room && clientId ? room.participants[clientId] : undefined;
 
-  // Cooldown ticker when needed
   useEffect(() => {
     if (sfxCooldownUntil <= Date.now() && slowCooldownUntil <= Date.now()) return;
     const iv = window.setInterval(() => setNowTick(Date.now()), 200);
@@ -222,6 +260,10 @@ export function VoicePartyRoom() {
     setInRoom(false);
     setMinimized(false);
     setModal(null);
+    setMobComposerOpen(false);
+    setMobShowStickers(false);
+    setShowThemePopover(false);
+    setLocalThemeOverride(null);
     setAutoChatEnabled(false);
     setAudioLevels({});
     setAudioDiagnostics(null);
@@ -244,7 +286,7 @@ export function VoicePartyRoom() {
           setActiveReactions((prev) => [...prev.slice(-8), ev.reaction]);
           window.setTimeout(() => {
             setActiveReactions((prev) => prev.filter((r) => r.id !== ev.reaction.id));
-          }, 2700);
+          }, 2600);
           break;
         case 'soundboard':
           playSoundEffect(ev.sfx.effectId, sfxVolumeRef.current);
@@ -254,20 +296,23 @@ export function VoicePartyRoom() {
           setVipBanner(ev.entrance);
           window.setTimeout(() => {
             setVipBanner((cur) => (cur?.id === ev.entrance.id ? null : cur));
-          }, 4200);
+          }, 4000);
           break;
         case 'gift_banner':
           setGiftBanner(ev.gift);
+          if (ev.gift.value >= 120 || ev.gift.count >= 5) {
+            burstParticles([ev.gift.emoji, '✨', '💖', '🔥']);
+          }
           window.setTimeout(() => {
             setGiftBanner((cur) => (cur?.id === ev.gift.id ? null : cur));
-          }, 3700);
+          }, 3800);
           break;
         case 'signal':
           void webrtcRef.current?.handleSignal(ev.signal);
           break;
         case 'invited_to_seat':
           if (ev.targetId === clientId) {
-            pushToast(`${ev.byName} invited you onto Seat ${ev.seatIndex === 0 ? 'Host' : ev.seatIndex}!`, 'success');
+            pushToast(`${ev.byName} invited you to Seat ${ev.seatIndex === 0 ? 'Host' : ev.seatIndex}!`, 'success');
           }
           break;
         case 'kicked':
@@ -304,7 +349,6 @@ export function VoicePartyRoom() {
       setJoinError(null);
       setRequiresPasscode(false);
 
-      // Unlock Web Audio on explicit user click gesture
       const unlocked = await resumeAudioContext();
       setAutoplayBlocked(!unlocked && isAudioSuspended());
 
@@ -321,7 +365,6 @@ export function VoicePartyRoom() {
         // Ignore
       }
 
-      // Clean previous session if any
       transportRef.current?.destroy();
       webrtcRef.current?.destroy();
 
@@ -383,14 +426,16 @@ export function VoicePartyRoom() {
 
       if (res.room) setRoom(res.room);
       setInRoom(true);
+      setMinimized(false);
       setClearedBeforeTs(0);
       setActiveTab('chat');
+      setLocalThemeOverride(null);
       try {
         window.history.replaceState({}, '', `?room=${encodeURIComponent(targetRoomId)}`);
       } catch {
         // Ignore
       }
-      pushToast(`Joined ${targetRoomId} in Auto-HD audio mode. Tap any open seat to speak!`, 'success');
+      pushToast(`Joined ${targetRoomId} in Auto-HD audio mode.`, 'success');
     },
     [
       autoGainControl,
@@ -406,7 +451,7 @@ export function VoicePartyRoom() {
     ],
   );
 
-  // Sync WebRTC peers whenever human participant list changes
+  // Sync WebRTC peers
   const humanPeerIdsKey = useMemo(() => {
     if (!room) return '';
     return Object.values(room.participants)
@@ -422,7 +467,6 @@ export function VoicePartyRoom() {
     webrtcRef.current.syncPeers(ids);
   }, [humanPeerIdsKey, inRoom]);
 
-  // Strict Audio Role Separation: activate mic ONLY when seated!
   const isSeated = me?.seatIndex !== null && me?.seatIndex !== undefined;
   const isMuted = Boolean(me && (me.isSelfMuted || me.mutedByStaff));
   const isDeputyOrOwner = me?.role === 'owner' || me?.role === 'deputy';
@@ -433,7 +477,7 @@ export function VoicePartyRoom() {
     ? (room?.autoHqQuality ?? true)
     : (localAutoHqOverride ?? room?.autoHqQuality ?? true);
 
-  // Resume AudioContext & wake Studio FX / remote audios on any user interaction inside room
+  // Global unlock listener for Web Audio & Studio FX
   useEffect(() => {
     if (!inRoom) return;
     const unlock = () => {
@@ -457,7 +501,6 @@ export function VoicePartyRoom() {
     void webrtcRef.current.updateRoleAndMute(isSeated, isMuted);
   }, [inRoom, isSeated, isMuted]);
 
-  // Sync audio processing settings & room audio quality mode
   useEffect(() => {
     musicSynthRef.current?.setVolume(musicVolume);
     if (customAudioRef.current) {
@@ -487,7 +530,7 @@ export function VoicePartyRoom() {
     voiceVolume,
   ]);
 
-  // Auto music ducking when seated speakers are actively speaking
+  // Smooth voice-reactive music ducking
   useEffect(() => {
     if (!inRoom || !room || !room.music.isPlaying || !musicDucking) {
       musicSynthRef.current?.setDucking(false);
@@ -509,7 +552,7 @@ export function VoicePartyRoom() {
     }
   }, [audioLevels, inRoom, musicDucking, musicVolume, room]);
 
-  // Sync room music playback engine
+  // Sync room music engine
   useEffect(() => {
     if (!inRoom || !room) {
       musicSynthRef.current?.stop();
@@ -559,6 +602,9 @@ export function VoicePartyRoom() {
         setSlowCooldownUntil(Date.now() + room.slowModeSec * 1000);
         setNowTick(Date.now());
       }
+      if (res.ok && action.type === 'claim_red_envelope') {
+        burstParticles(['🧧', '🪙', '✨']);
+      }
     },
     [me?.role, room],
   );
@@ -580,13 +626,22 @@ export function VoicePartyRoom() {
       } else {
         if (patch.audioMode !== undefined) setLocalAudioModeOverride(patch.audioMode);
         if (patch.autoHqQuality !== undefined) setLocalAutoHqOverride(patch.autoHqQuality);
-        pushToast('Applied locally to your audio stream (Host controls room default).', 'info');
+        pushToast('Applied locally to your audio stream.', 'info');
       }
     },
     [isDeputyOrOwner, pushToast, sendRoomAction],
   );
 
-  // Auto-Chatter Simulation Loop (Demo Lab)
+  const handleThemePick = (themeId: ThemeId) => {
+    if (me?.role === 'owner') {
+      setLocalThemeOverride(null);
+      void sendRoomAction({ type: 'update_settings', themeId });
+    } else {
+      setLocalThemeOverride(themeId);
+    }
+    setShowThemePopover(false);
+  };
+
   useEffect(() => {
     if (!autoChatEnabled || !inRoom) return;
     const iv = window.setInterval(() => {
@@ -601,16 +656,15 @@ export function VoicePartyRoom() {
       return;
     }
     if (me.mutedByStaff) {
-      pushToast('Your mic is currently muted by room staff.', 'warn');
+      pushToast('Your mic is muted by room staff.', 'warn');
       return;
     }
     const nextMuted = !me.isSelfMuted;
-    // Instant local hardware/processed mute before server round-trip
     webrtcRef.current?.setImmediateMute(nextMuted);
     void sendRoomAction({ type: 'toggle_self_mute', muted: nextMuted });
   }, [me, pushToast, sendRoomAction]);
 
-  // Desktop keyboard shortcut `M` to mute/unmute when not typing
+  // Desktop `M` shortcut
   useEffect(() => {
     if (!inRoom) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -645,7 +699,7 @@ export function VoicePartyRoom() {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedKey(kind);
-      pushToast(kind === 'id' ? `Copied Room ID: ${room.roomId}` : 'Copied direct invite URL!', 'success');
+      pushToast(kind === 'id' ? `Copied Room ID: ${room.roomId}` : 'Copied invite URL!', 'success');
       window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       pushToast(value, 'info');
@@ -691,7 +745,6 @@ export function VoicePartyRoom() {
   const handleSeatClick = (seat: SeatState, occupant: Participant | undefined) => {
     const isStaff = me?.role === 'owner' || me?.role === 'deputy' || me?.role === 'admin';
     if (!occupant && !seat.locked && !isStaff && room?.seatMode === 'free' && me?.seatIndex === null) {
-      // Fast 1-tap join open seat for frictionless mobile UX
       void sendRoomAction({ type: 'take_seat', seatIndex: seat.index });
       return;
     }
@@ -720,6 +773,30 @@ export function VoicePartyRoom() {
     }
   };
 
+  const handleMobileChatSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = mobText.trim();
+    if (!clean) return;
+    void sendRoomAction({ type: 'send_chat', text: clean });
+    setMobText('');
+    setMobComposerOpen(false);
+    setMobShowStickers(false);
+  };
+
+  const handleCreateQuickRoom = () => {
+    const cleanName = savedName || me?.name || `Host${Math.floor(100 + Math.random() * 899)}`;
+    const randCode = `ZIBBI-${Math.floor(1000 + Math.random() * 9000)}`;
+    void handleJoin({
+      name: cleanName,
+      avatarId: savedAvatar || me?.avatarId || 'nova',
+      roomId: randCode,
+      isCreate: true,
+      vipLevel: Math.max(savedVip, 6),
+      roomTitle: `${cleanName}'s Neon Lounge`,
+    });
+  };
+
+  // Show Lobby when not in room OR when minimized (live audio stays connected with FloatingMiniPlayer!)
   if (!inRoom || !room) {
     return (
       <EntryScreen
@@ -735,13 +812,47 @@ export function VoicePartyRoom() {
     );
   }
 
-  const theme = getThemeConfig(room.themeId);
+  const theme = getThemeConfig(localThemeOverride ?? room.themeId);
   const onlineCount = Object.keys(room.participants).length;
   const isFollowed = followedRooms.includes(room.roomId);
   const isStaff = me?.role === 'owner' || me?.role === 'deputy' || me?.role === 'admin';
   const canControlMusic = isStaff || isSeated;
   const selectedSeat = selectedSeatIndex !== null ? room.seats[selectedSeatIndex] : null;
   const selectedOccupant = selectedSeat?.occupantId ? room.participants[selectedSeat.occupantId] : undefined;
+  const effectiveAudioMode = audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode);
+  const audioModeLabel =
+    effectiveAudioMode === 'hq' ? (effectiveAutoHq ? 'HD 48k AUTO' : 'HD 48k') : 'Normal 24k';
+
+  if (minimized) {
+    return (
+      <EntryScreen
+        initialRoomId={room.roomId}
+        initialName={savedName || me?.name || ''}
+        initialAvatarId={savedAvatar || me?.avatarId || 'nova'}
+        initialVipLevel={savedVip}
+        joining={joining}
+        error={joinError}
+        requiresPasscode={requiresPasscode}
+        onJoin={(p) => {
+          if (p.roomId === room.roomId) {
+            setMinimized(false);
+          } else {
+            void handleJoin(p);
+          }
+        }}
+        miniPlayer={
+          <FloatingMiniPlayer
+            room={room}
+            me={me}
+            audioLevels={audioLevels}
+            onToggleMute={handleToggleSelfMute}
+            onRestore={() => setMinimized(false)}
+            onExit={() => teardownRoom(true)}
+          />
+        }
+      />
+    );
+  }
 
   return (
     <div
@@ -754,7 +865,6 @@ export function VoicePartyRoom() {
     >
       <div className="lounge-orb lounge-orb-1" />
       <div className="lounge-orb lounge-orb-2" />
-      <div className="lounge-orb lounge-orb-3" />
 
       {/* Toast Stack */}
       <div className="toast-stack" aria-live="polite">
@@ -765,470 +875,756 @@ export function VoicePartyRoom() {
         ))}
       </div>
 
-      {/* When Minimized: Keep room engine alive, render sleek resting lounge + persistent Floating Mini-Player */}
-      {minimized ? (
-        <main className="entry-scroll">
-          <div className="entry-card glass-panel" style={{ textAlign: 'center', maxWidth: 420 }}>
-            <div style={{ fontSize: 12, fontWeight: 800, color: '#6ee7b7', letterSpacing: '0.08em', marginBottom: 8 }}>
-              ● ROOM RUNNING IN BACKGROUND
-            </div>
-            <h2 style={{ fontFamily: 'var(--font-head)', fontSize: 22, marginBottom: 6 }}>{room.title}</h2>
-            <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 18 }}>
-              Live voice audio, microphone capture, music playback, and real-time sync stay connected while minimized.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
-              <button type="button" className="btn-primary" onClick={() => setMinimized(false)}>
-                Return to Stage
-              </button>
-              <button type="button" className="btn-danger" onClick={() => teardownRoom(true)}>
-                Exit Room
-              </button>
-            </div>
+      <div className="room-shell">
+        {/* ================= DESKTOP ZONE 1: LEFT SLIM RAIL (68px) ================= */}
+        <aside className="desk-rail" aria-label="Primary navigation">
+          <div className="rail-stack">
+            <button
+              type="button"
+              className="rail-logo"
+              onClick={() => setMinimized(true)}
+              title="Minimize to Lobby (keep audio live)"
+              aria-label="Zibbi home"
+            >
+              Z
+            </button>
+            <button
+              type="button"
+              className="rail-btn"
+              onClick={() => setMinimized(true)}
+              title="Browse Lobby"
+              aria-label="Browse lobby"
+            >
+              <Home size={18} />
+            </button>
+            <button
+              type="button"
+              className="rail-btn"
+              onClick={handleCreateQuickRoom}
+              title="Create new room"
+              aria-label="Create new room"
+            >
+              <Plus size={19} />
+            </button>
+            <button
+              type="button"
+              className={`rail-btn ${showThemePopover ? 'active' : ''}`}
+              onClick={() => setShowThemePopover((v) => !v)}
+              title="Room mood theme"
+              aria-label="Room mood theme"
+            >
+              <Palette size={18} />
+            </button>
+            <button
+              type="button"
+              className="rail-btn"
+              onClick={() => setModal('music')}
+              title="Room music"
+              aria-label="Room music"
+            >
+              <Music size={18} />
+            </button>
+            <button
+              type="button"
+              className="rail-btn"
+              onClick={() => setModal('audio')}
+              title="Audio settings"
+              aria-label="Audio settings"
+            >
+              <Sliders size={18} />
+            </button>
           </div>
-          <FloatingMiniPlayer
-            room={room}
-            me={me}
-            audioLevels={audioLevels}
-            onToggleMute={handleToggleSelfMute}
-            onRestore={() => setMinimized(false)}
-            onExit={() => teardownRoom(true)}
-          />
-        </main>
-      ) : (
-        <div className="room-shell">
-          {/* ROOM HEADER */}
-          <header className="room-header glass-panel">
-            <div className="header-row-top">
-              <div className="header-left">
+
+          <button
+            type="button"
+            className="rail-btn demo-subtle"
+            onClick={() => setModal('demo')}
+            title="Demo / Simulation Lab"
+            aria-label="Demo simulation lab"
+          >
+            <FlaskConical size={18} />
+          </button>
+
+          {showThemePopover && (
+            <div className="theme-popover" role="menu" aria-label="Choose room mood">
+              <div className="field-label" style={{ padding: '2px 6px 4px', marginBottom: 0 }}>
+                Room Mood
+              </div>
+              {ROOM_THEMES.slice(0, 4).map((t) => {
+                const isActive = (localThemeOverride ?? room.themeId) === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`theme-swatch-row ${isActive ? 'active' : ''}`}
+                    onClick={() => handleThemePick(t.id)}
+                  >
+                    <span style={{ width: 18, height: 18, borderRadius: '50%', background: t.swatch, flexShrink: 0 }} />
+                    <span style={{ flex: 1 }}>{t.name}</span>
+                    {isActive && <Check size={13} color="#34d399" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+
+        {/* ================= MOBILE TOP HEADER (max 52px single row) ================= */}
+        <header className="mob-header">
+          <button
+            type="button"
+            className="mob-header-pill glass-pill"
+            onClick={() => setModal('info')}
+            aria-label="Room details and rules"
+          >
+            <div
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: '50%',
+                background: theme.swatch,
+                display: 'grid',
+                placeItems: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Mic size={14} color="#fff" />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div
+                style={{
+                  fontFamily: 'var(--font-head)',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  color: '#fff',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  lineHeight: 1.15,
+                }}
+              >
+                {room.title}
+              </div>
+              <div className="tabular-nums" style={{ fontSize: 10, color: 'rgba(226,232,240,0.68)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {room.roomId} • <span style={{ color: '#fde047', fontWeight: 700 }}>🔥 {room.heatScore}</span>
+              </div>
+            </div>
+          </button>
+
+          <div className="mob-header-actions">
+            <button
+              type="button"
+              className="glass-pill tabular-nums"
+              style={{
+                height: 36,
+                padding: '0 10px',
+                borderRadius: 999,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 11.5,
+                fontWeight: 700,
+                color: '#fff',
+              }}
+              onClick={() => setModal('participants')}
+              aria-label="Participants"
+            >
+              <Users size={12} /> {onlineCount}
+            </button>
+            <button
+              type="button"
+              className="mob-icon-btn"
+              onClick={() => setMinimized(true)}
+              aria-label="Minimize room"
+            >
+              <Minimize2 size={14} />
+            </button>
+            <button
+              type="button"
+              className="mob-icon-btn"
+              onClick={() => setModal('mobile_tools')}
+              aria-label="Room menu"
+            >
+              <MoreHorizontal size={16} />
+            </button>
+            <button
+              type="button"
+              className="mob-icon-btn danger"
+              onClick={() => teardownRoom(true)}
+              aria-label="Exit room"
+            >
+              <LogOut size={14} />
+            </button>
+          </div>
+        </header>
+
+        {/* ================= DESKTOP ZONE 2: CENTER ATMOSPHERIC STAGE ================= */}
+        <div className="room-center-col">
+          {/* Desktop Floating Frosted-Glass Top Header */}
+          <header className="desk-floating-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              <div className="header-id-pill glass-pill">
                 <div
                   style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: 11,
+                    width: 34,
+                    height: 34,
+                    borderRadius: '50%',
                     background: theme.swatch,
                     display: 'grid',
                     placeItems: 'center',
                     flexShrink: 0,
                   }}
                 >
-                  <Mic size={18} color="#fff" />
+                  <Mic size={16} color="#fff" />
                 </div>
-                <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ minWidth: 0 }}>
                   <h1 className="header-room-title">{room.title}</h1>
-                  <div className="header-meta-row header-meta-desktop">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11, color: 'rgba(226,232,240,0.62)' }}>
                     <button
                       type="button"
-                      className="meta-pill"
                       onClick={() => handleCopy('id')}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'inherit', fontWeight: 600 }}
                       title="Copy Room ID"
                     >
-                      {copiedKey === 'id' ? <Check size={10} color="#34d399" /> : <Copy size={10} />}
-                      {room.roomId}
+                      {room.roomId} {copiedKey === 'id' ? <Check size={10} color="#34d399" /> : <Copy size={10} />}
                     </button>
-                    <button
-                      type="button"
-                      className="meta-pill"
-                      onClick={() => handleCopy('url')}
-                      title="Copy shareable invite link"
-                    >
-                      {copiedKey === 'url' ? <Check size={10} color="#34d399" /> : <Link2 size={10} />}
-                      <span>Invite</span>
-                    </button>
-                    <span className="meta-pill heat" title="Live Room Heat / Charm Score">
-                      <Flame size={10} /> {room.heatScore}
+                    <span>•</span>
+                    <span className="tabular-nums" style={{ color: '#fde047', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <Flame size={10} /> {room.heatScore.toLocaleString()}
                     </span>
-                    <button
-                      type="button"
-                      className="meta-pill online"
-                      onClick={() => setActiveTab('participants')}
-                      title="View online participants"
-                    >
-                      <Users size={10} /> {onlineCount}
-                    </button>
                   </div>
                 </div>
               </div>
 
-              <div className="header-actions">
-                <button
-                  type="button"
-                  className={`icon-btn ${isFollowed ? 'active' : ''}`}
-                  onClick={handleToggleFollow}
-                  aria-label={isFollowed ? 'Unfollow room' : 'Follow room'}
-                  title={isFollowed ? 'Following room' : 'Follow room'}
-                >
-                  <Heart size={15} fill={isFollowed ? 'currentColor' : 'none'} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setModal('rules')}
-                  aria-label="Room rules board"
-                  title="Room Rules"
-                >
-                  <BookOpen size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn gold-active"
-                  onClick={() => setModal('demo')}
-                  aria-label="Demo simulation controls"
-                  title="Demo / Simulation Lab"
-                >
-                  <FlaskConical size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setMinimized(true)}
-                  aria-label="Minimize to mini-player"
-                  title="Minimize to Mini-Player"
-                >
-                  <Minimize2 size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  onClick={() => teardownRoom(true)}
-                  aria-label="Exit room"
-                  title="Exit Room"
-                >
-                  <LogOut size={15} />
-                </button>
-              </div>
+              <button
+                type="button"
+                className={isFollowed ? 'btn-gold' : 'glass-pill'}
+                style={{
+                  height: 34,
+                  padding: '0 13px',
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  color: isFollowed ? '#1c0f00' : '#f1f5f9',
+                }}
+                onClick={handleToggleFollow}
+              >
+                <Heart size={12} fill={isFollowed ? 'currentColor' : 'none'} />
+                {isFollowed ? 'Following' : 'Follow'}
+              </button>
+
+              <button
+                type="button"
+                className="glass-pill"
+                style={{
+                  height: 34,
+                  padding: '0 12px',
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  color: '#f1f5f9',
+                }}
+                onClick={() => handleCopy('url')}
+                title="Copy shareable invite URL"
+              >
+                {copiedKey === 'url' ? <Check size={12} color="#34d399" /> : <Link2 size={12} />}
+                Invite
+              </button>
             </div>
 
-            <div className="header-meta-row header-meta-mobile">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
               <button
                 type="button"
-                className="meta-pill"
-                onClick={() => handleCopy('id')}
-                title="Copy Room ID"
+                className="glass-pill tabular-nums"
+                style={{
+                  height: 36,
+                  padding: '0 12px',
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  color: '#fff',
+                }}
+                onClick={() => setActiveTab('participants')}
               >
-                {copiedKey === 'id' ? <Check size={10} color="#34d399" /> : <Copy size={10} />}
-                {room.roomId}
+                <Users size={13} /> {onlineCount}
               </button>
               <button
                 type="button"
-                className="meta-pill"
-                onClick={() => handleCopy('url')}
-                title="Copy shareable invite link"
+                className="icon-btn"
+                onClick={() => setModal('info')}
+                aria-label="Room info and rules"
+                title="Room Info & Rules"
               >
-                {copiedKey === 'url' ? <Check size={10} color="#34d399" /> : <Link2 size={10} />}
-                <span>Invite</span>
-              </button>
-              <span className="meta-pill heat" title="Live Room Heat / Charm Score">
-                <Flame size={10} /> {room.heatScore}
-              </span>
-              <button
-                type="button"
-                className="meta-pill online"
-                onClick={() => setModal('participants')}
-                title="View online participants"
-              >
-                <Users size={10} /> {onlineCount}
+                <BookOpen size={15} />
               </button>
               <button
                 type="button"
-                className={`meta-pill ${(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? 'audio-hq' : 'audio-normal'}`}
-                onClick={() => setModal('audio')}
-                title="Room audio quality mode (tap to change)"
+                className="icon-btn"
+                onClick={() => setMinimized(true)}
+                aria-label="Minimize to mini-player"
+                title="Minimize"
               >
-                {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? (
-                  <Sparkles size={10} />
-                ) : (
-                  <Radio size={10} />
-                )}
-                {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq'
-                  ? effectiveAutoHq
-                    ? 'HD AUTO'
-                    : 'HD 48k'
-                  : 'Normal'}
+                <Minimize2 size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn danger"
+                onClick={() => teardownRoom(true)}
+                aria-label="Exit room"
+                title="Exit Room"
+              >
+                <LogOut size={15} />
               </button>
             </div>
           </header>
 
-          {/* Status Banners: Reconnecting / Autoplay */}
-          <div style={{ padding: '0 14px', maxWidth: 1620, width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 5, marginTop: connStatus === 'reconnecting' || autoplayBlocked ? 6 : 0 }}>
-            {connStatus === 'reconnecting' && (
-              <div className="status-banner reconnect" role="status">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <WifiOff size={14} /> Reconnecting to live room... state will sync automatically.
-                </span>
-              </div>
-            )}
-            {autoplayBlocked && (
-              <div className="status-banner audio" role="alert">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Volume2 size={14} /> Tap to enable live room audio playback.
-                </span>
-                <button type="button" className="btn-primary" style={{ padding: '4px 12px', fontSize: 12 }} onClick={handleEnableAudio}>
-                  Enable Audio
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* MAIN RESPONSIVE 2-PANEL (Desktop) / STACKED (Mobile) */}
-          <div className="room-main-grid">
-            {/* LEFT / CENTER STAGE COLUMN */}
-            <div className="room-stage-col">
-              <StageView
-                room={room}
-                me={me}
-                audioLevels={audioLevels}
-                activeReactions={activeReactions}
-                vipBanner={vipBanner}
-                giftBanner={giftBanner}
-                onSeatClick={handleSeatClick}
-                onVotePk={(side, amt) => void sendRoomAction({ type: 'vote_pk', side, amount: amt })}
-                onStopPk={() => void sendRoomAction({ type: 'stop_pk' })}
-                onClearEventBanner={() => void sendRoomAction({ type: 'clear_event_banner' })}
-              />
-
-              {/* DESKTOP STAGE DOCK */}
-              <div className="stage-dock glass-panel">
-                <div className="dock-group">
-                  <button
-                    type="button"
-                    id="dock-mic-btn"
-                    className={`mic-cta-btn ${isSeated ? (isMuted ? 'muted' : 'live') : 'listener'}`}
-                    onClick={handleQuickPrimaryMicAction}
-                  >
-                    {isSeated ? (isMuted ? <MicOff size={16} /> : <Mic size={16} />) : <Mic size={16} />}
-                    {isSeated
-                      ? isMuted
-                        ? 'Unmute (M)'
-                        : 'Mic Live (M)'
-                      : room.seatMode === 'approval' && me?.role === 'member'
-                        ? room.seatQueue.some((q) => q.userId === me.id)
-                          ? 'Cancel Request'
-                          : 'Request Seat'
-                        : 'Take Mic Seat'}
-                  </button>
-                  {isSeated && (
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() => void sendRoomAction({ type: 'leave_seat' })}
-                    >
-                      Step Off
-                    </button>
-                  )}
-                </div>
-
-                <div className="dock-group">
-                  <button type="button" className="btn-ghost" onClick={() => setModal('soundboard')}>
-                    <Sparkles size={15} color="#fde047" /> Reactions & SFX
-                  </button>
-                  <button type="button" className="btn-ghost" onClick={() => setModal('music')}>
-                    <Music size={15} color="#f472b6" />
-                    {room.music.isPlaying ? 'Playing' : 'Music'}
-                  </button>
-                  <button type="button" className="btn-ghost" onClick={() => setModal('audio')}>
-                    <Sliders size={15} color="#22d3ee" /> Audio Settings
-                  </button>
-                </div>
-
-                <div className="dock-group">
-                  <button
-                    type="button"
-                    className={`meta-pill ${(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? 'audio-hq' : 'audio-normal'}`}
-                    onClick={() => setModal('audio')}
-                    title="Click to switch between Normal & High Quality audio modes"
-                  >
-                    {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq' ? (
-                      <Sparkles size={10} />
-                    ) : (
-                      <Radio size={10} />
-                    )}
-                    {(audioDiagnostics?.effectiveMode ?? (effectiveAutoHq ? 'hq' : effectiveRoomAudioMode)) === 'hq'
-                      ? effectiveAutoHq
-                        ? 'HD 48k AUTO'
-                        : 'HD 48k'
-                      : 'Normal 24k'}
-                  </button>
-                  <span
-                    className="meta-pill"
-                    style={{
-                      color:
-                        connStatus === 'ws'
-                          ? '#6ee7b7'
-                          : connStatus === 'polling'
-                            ? '#bae6fd'
-                            : '#fde68a',
-                    }}
-                    title="Realtime transport status"
-                  >
-                    ● {connStatus === 'ws' ? 'Live WS' : connStatus === 'polling' ? 'Live Sync' : connStatus}
+          {/* Status Banners (only shown when actually reconnecting or autoplay blocked) */}
+          {(connStatus === 'reconnecting' || autoplayBlocked) && (
+            <div style={{ padding: '4px 16px 0', display: 'flex', flexDirection: 'column', gap: 5, zIndex: 25, alignItems: 'center' }}>
+              {connStatus === 'reconnecting' && (
+                <div className="status-banner reconnect" role="status">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <WifiOff size={13} /> Reconnecting... state will restore automatically.
                   </span>
                 </div>
-              </div>
-
-              {/* MOBILE SEMI-TRANSPARENT CHAT OVERLAY */}
-              <div className="mobile-chat-overlay">
-                <ChatPanel
-                  room={room}
-                  me={me}
-                  compact
-                  clearedBeforeTs={clearedBeforeTs}
-                  slowModeLeftSec={slowModeLeftSec}
-                  prefillMention={prefillMention}
-                  onClearLocal={() => setClearedBeforeTs(Date.now())}
-                  onSendChat={(text) => void sendRoomAction({ type: 'send_chat', text })}
-                  onSendSticker={(stickerId) => void sendRoomAction({ type: 'send_sticker', stickerId })}
-                  onSendGift={(giftId, count, targetId) => void sendRoomAction({ type: 'send_gift', giftId, count, targetId })}
-                  onDropEnvelope={(note, totalCoins, totalSlots) =>
-                    void sendRoomAction({ type: 'drop_red_envelope', note, totalCoins, totalSlots })
-                  }
-                  onClaimEnvelope={(envelopeId) => void sendRoomAction({ type: 'claim_red_envelope', envelopeId })}
-                />
-              </div>
+              )}
+              {autoplayBlocked && (
+                <div className="status-banner audio" role="alert">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Volume2 size={13} /> Tap to enable live room audio.
+                  </span>
+                  <button type="button" className="btn-primary" style={{ padding: '3px 11px', fontSize: 11.5, borderRadius: 999 }} onClick={handleEnableAudio}>
+                    Enable
+                  </button>
+                </div>
+              )}
             </div>
+          )}
 
-            {/* DESKTOP RIGHT PANEL */}
-            <aside className="room-side-col glass-panel">
-              <div className="side-tabs" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'chat'}
-                  className={`side-tab ${activeTab === 'chat' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('chat')}
-                >
-                  <MessageCircle size={13} /> Chat
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'participants'}
-                  className={`side-tab ${activeTab === 'participants' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('participants')}
-                >
-                  <Users size={13} /> {onlineCount}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'queue'}
-                  className={`side-tab ${activeTab === 'queue' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('queue')}
-                >
-                  Queue
-                  {room.seatQueue.length > 0 && <span className="badge-dot" style={{ position: 'static', marginLeft: 3 }}>{room.seatQueue.length}</span>}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'settings'}
-                  className={`side-tab ${activeTab === 'settings' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('settings')}
-                >
-                  <Settings size={13} /> Room
-                </button>
-              </div>
-
-              <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                {activeTab === 'chat' && (
-                  <ChatPanel
-                    room={room}
-                    me={me}
-                    clearedBeforeTs={clearedBeforeTs}
-                    slowModeLeftSec={slowModeLeftSec}
-                    prefillMention={prefillMention}
-                    onClearLocal={() => setClearedBeforeTs(Date.now())}
-                    onSendChat={(text) => void sendRoomAction({ type: 'send_chat', text })}
-                    onSendSticker={(stickerId) => void sendRoomAction({ type: 'send_sticker', stickerId })}
-                    onSendGift={(giftId, count, targetId) => void sendRoomAction({ type: 'send_gift', giftId, count, targetId })}
-                    onDropEnvelope={(note, totalCoins, totalSlots) =>
-                      void sendRoomAction({ type: 'drop_red_envelope', note, totalCoins, totalSlots })
+          {/* Non-blocking Floating VIP Entrance & Gift Combo Overlay Layer */}
+          {(vipBanner || giftBanner) && (
+            <div className="stage-overlay-layer">
+              {vipBanner && (
+                <div className="vip-entrance-banner" key={vipBanner.id}>
+                  <AvatarSvg avatarId={vipBanner.avatarId} size={30} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 9.5, fontWeight: 800, color: '#fef08a', letterSpacing: '0.07em' }}>
+                      ★ {vipBanner.role !== 'member' ? vipBanner.role.toUpperCase() : `VIP ${vipBanner.vipLevel}`} ENTRANCE
+                    </div>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {vipBanner.userName} entered the lounge
+                    </div>
+                  </div>
+                </div>
+              )}
+              {giftBanner && (
+                <div className="gift-combo-banner" key={giftBanner.id}>
+                  <span style={{ fontSize: 22, lineHeight: 1 }}>{giftBanner.emoji}</span>
+                  <div style={{ minWidth: 0, lineHeight: 1.2 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {giftBanner.senderName} → {giftBanner.targetName}
+                    </div>
+                    <div style={{ fontSize: 10, color: '#fef3c7' }}>{giftBanner.name}</div>
+                  </div>
+                  <div className="tabular-nums" style={{ fontFamily: 'var(--font-head)', fontSize: 18, fontWeight: 800, color: '#fef08a', fontStyle: 'italic' }}>
+                    ×{giftBanner.count}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void sendRoomAction({
+                        type: 'send_gift',
+                        giftId: 'rocket',
+                        count: 1,
+                        targetId: giftBanner.targetId,
+                      })
                     }
-                    onClaimEnvelope={(envelopeId) => void sendRoomAction({ type: 'claim_red_envelope', envelopeId })}
-                  />
-                )}
-                {activeTab === 'participants' && (
-                  <ParticipantsPanel
-                    room={room}
-                    me={me}
-                    onAction={(act) => void sendRoomAction(act as RoomActionPayload['action'])}
-                    onMention={(name) => {
-                      setPrefillMention({ name, ts: Date.now() });
-                      setActiveTab('chat');
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      background: '#fff',
+                      color: '#db2777',
+                      fontSize: 10,
+                      fontWeight: 800,
+                      flexShrink: 0,
                     }}
-                  />
-                )}
-                {activeTab === 'queue' && (
-                  <SeatQueuePanel
-                    room={room}
-                    me={me}
-                    onAction={(act) => void sendRoomAction(act as RoomActionPayload['action'])}
-                  />
-                )}
-                {activeTab === 'settings' && (
-                  <RoomSettingsPanel
-                    room={room}
-                    me={me}
-                    onAction={(act) => void sendRoomAction(act as RoomActionPayload['action'])}
-                    onOpenDemoLab={() => setModal('demo')}
-                  />
-                )}
-              </div>
-            </aside>
-          </div>
+                  >
+                    COMBO!
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
-          {/* MOBILE FIXED BOTTOM CONTROL BAR */}
-          <nav className="mobile-bottom-bar" aria-label="Room controls">
+          {/* BORDERLESS MULTI-SEAT STAGE */}
+          <StageView
+            room={room}
+            me={me}
+            audioLevels={audioLevels}
+            activeReactions={activeReactions}
+            onSeatClick={handleSeatClick}
+            onVotePk={(side, amt) => void sendRoomAction({ type: 'vote_pk', side, amount: amt })}
+            onStopPk={() => void sendRoomAction({ type: 'stop_pk' })}
+            onOpenMusic={() => setModal('music')}
+            onOpenInfo={() => setModal('info')}
+          />
+
+          {/* DESKTOP FLOATING CENTER DOCK */}
+          <div className="floating-stage-dock" role="toolbar" aria-label="Stage controls">
             <button
               type="button"
+              id="dock-mic-btn"
               className={`mic-cta-btn ${isSeated ? (isMuted ? 'muted' : 'live') : 'listener'}`}
-              style={{ flex: 1, justifyContent: 'center', padding: '10px 8px', fontSize: 12.5 }}
               onClick={handleQuickPrimaryMicAction}
             >
-              {isSeated ? (isMuted ? <MicOff size={15} /> : <Mic size={15} />) : <Mic size={15} />}
-              {isSeated ? (isMuted ? 'Unmute' : 'Live') : 'Take Mic'}
+              {isSeated ? (
+                isMuted ? (
+                  <>
+                    <MicOff size={15} /> Muted (M)
+                  </>
+                ) : (
+                  <>
+                    <span className="live-mic-dot" /> Mic Live (M)
+                  </>
+                )
+              ) : (
+                <>
+                  <Mic size={15} />
+                  {room.seatMode === 'approval' && me?.role === 'member'
+                    ? room.seatQueue.some((q) => q.userId === me.id)
+                      ? 'Cancel Request'
+                      : 'Request Seat'
+                    : 'Take Mic'}
+                </>
+              )}
             </button>
+            {isSeated && (
+              <button
+                type="button"
+                className="dock-pill-btn"
+                onClick={() => void sendRoomAction({ type: 'leave_seat' })}
+              >
+                Step Off
+              </button>
+            )}
+
+            <div className="dock-divider" />
+
+            <button type="button" className="dock-pill-btn" onClick={() => setModal('soundboard')}>
+              <Sparkles size={14} color="#fde047" /> SFX & Reactions
+            </button>
+            <button type="button" className="dock-pill-btn" onClick={() => setModal('music')}>
+              <Music size={14} color="#f472b6" /> {room.music.isPlaying ? 'Playing' : 'Music'}
+            </button>
+            <button type="button" className="dock-pill-btn" onClick={() => setModal('audio')}>
+              <Sliders size={14} color="#38bdf8" /> Audio
+            </button>
+
+            <div className="dock-divider" />
+
             <button
               type="button"
-              className="icon-btn"
-              style={{ width: 42, height: 42 }}
-              onClick={() => setModal('soundboard')}
-              aria-label="Reactions and soundboard"
+              className="gift-cta"
+              style={{ padding: '9px 16px', borderRadius: 999, fontSize: 12.5 }}
+              onClick={() => {
+                setGiftTargetId(undefined);
+                setModal('gift');
+              }}
             >
-              <Sparkles size={18} color="#fde047" />
+              <Gift size={15} /> Send Gift
             </button>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 42, height: 42 }}
-              onClick={() => setModal('music')}
-              aria-label="Room music"
-            >
-              <Music size={18} color="#f472b6" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 42, height: 42 }}
-              onClick={() => setModal('audio')}
-              aria-label="Audio settings"
-            >
-              <Sliders size={18} color="#22d3ee" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 42, height: 42 }}
-              onClick={() => setModal('mobile_tools')}
-              aria-label="Room tools"
-            >
-              <Settings size={18} />
-              {room.seatQueue.length > 0 && <span className="badge-dot">{room.seatQueue.length}</span>}
-            </button>
-          </nav>
+          </div>
         </div>
+
+        {/* ================= DESKTOP ZONE 3: RIGHT FROSTED SIDEBAR (368px) ================= */}
+        <aside className="room-side-col">
+          <div className="side-tabs-wrap">
+            <div className="side-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'chat'}
+                className={`side-tab ${activeTab === 'chat' ? 'active' : ''}`}
+                onClick={() => setActiveTab('chat')}
+              >
+                <MessageCircle size={12} /> Chat
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'participants'}
+                className={`side-tab ${activeTab === 'participants' ? 'active' : ''}`}
+                onClick={() => setActiveTab('participants')}
+              >
+                People ({onlineCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'queue'}
+                className={`side-tab ${activeTab === 'queue' ? 'active' : ''}`}
+                onClick={() => setActiveTab('queue')}
+              >
+                Queue
+                {room.seatQueue.length > 0 && (
+                  <span style={{ background: '#ec4899', color: '#fff', borderRadius: 99, padding: '0 5px', fontSize: 9.5, fontWeight: 800 }}>
+                    {room.seatQueue.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'settings'}
+                className={`side-tab ${activeTab === 'settings' ? 'active' : ''}`}
+                onClick={() => setActiveTab('settings')}
+              >
+                Room
+              </button>
+            </div>
+          </div>
+
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {activeTab === 'chat' && (
+              <ChatPanel
+                room={room}
+                me={me}
+                clearedBeforeTs={clearedBeforeTs}
+                slowModeLeftSec={slowModeLeftSec}
+                prefillMention={prefillMention}
+                onClearLocal={() => setClearedBeforeTs(Date.now())}
+                onSendChat={(text) => void sendRoomAction({ type: 'send_chat', text })}
+                onSendSticker={(stickerId) => void sendRoomAction({ type: 'send_sticker', stickerId })}
+                onOpenGiftModal={() => {
+                  setGiftTargetId(undefined);
+                  setModal('gift');
+                }}
+                onDropEnvelope={(note, totalCoins, totalSlots) =>
+                  void sendRoomAction({ type: 'drop_red_envelope', note, totalCoins, totalSlots })
+                }
+                onClaimEnvelope={(envelopeId) => void sendRoomAction({ type: 'claim_red_envelope', envelopeId })}
+              />
+            )}
+            {activeTab === 'participants' && (
+              <ParticipantsPanel
+                room={room}
+                me={me}
+                onAction={(act) => void sendRoomAction(act as RoomActionPayload['action'])}
+                onMention={(name) => {
+                  setPrefillMention({ name, ts: Date.now() });
+                  setActiveTab('chat');
+                }}
+              />
+            )}
+            {activeTab === 'queue' && (
+              <SeatQueuePanel
+                room={room}
+                me={me}
+                onAction={(act) => void sendRoomAction(act as RoomActionPayload['action'])}
+              />
+            )}
+            {activeTab === 'settings' && (
+              <RoomSettingsPanel
+                room={room}
+                me={me}
+                onAction={(act) => void sendRoomAction(act as RoomActionPayload['action'])}
+                onOpenDemoLab={() => setModal('demo')}
+              />
+            )}
+          </div>
+        </aside>
+
+        {/* ================= MOBILE: TRANSLUCENT FADING LIVE CHAT ================= */}
+        <div className="mob-chat-area">
+          <ChatPanel
+            room={room}
+            me={me}
+            compact
+            clearedBeforeTs={clearedBeforeTs}
+            slowModeLeftSec={slowModeLeftSec}
+            onClearLocal={() => setClearedBeforeTs(Date.now())}
+            onSendChat={(text) => void sendRoomAction({ type: 'send_chat', text })}
+            onSendSticker={(stickerId) => void sendRoomAction({ type: 'send_sticker', stickerId })}
+            onOpenGiftModal={() => {
+              setGiftTargetId(undefined);
+              setModal('gift');
+            }}
+            onDropEnvelope={(note, totalCoins, totalSlots) =>
+              void sendRoomAction({ type: 'drop_red_envelope', note, totalCoins, totalSlots })
+            }
+            onClaimEnvelope={(envelopeId) => void sendRoomAction({ type: 'claim_red_envelope', envelopeId })}
+          />
+        </div>
+
+        {/* ================= MOBILE: ONE UNIFIED BOTTOM BAR (58px) ================= */}
+        <nav className="mob-bottom-dock" aria-label="Room controls">
+          {mobComposerOpen ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+              {mobShowStickers && (
+                <div
+                  className="glass-panel"
+                  style={{
+                    borderRadius: 16,
+                    padding: 8,
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(4, 1fr)',
+                    gap: 6,
+                    maxHeight: 150,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {PARTY_STICKERS.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="sticker-tile"
+                      style={{ background: s.bg }}
+                      onClick={() => {
+                        void sendRoomAction({ type: 'send_sticker', stickerId: s.id });
+                        setMobShowStickers(false);
+                        setMobComposerOpen(false);
+                      }}
+                    >
+                      <span className={`stk-${s.anim}`} style={{ fontSize: 20 }}>
+                        {s.emoji}
+                      </span>
+                      <span>{s.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <form onSubmit={handleMobileChatSubmit} className="mob-composer-expanded">
+                <button
+                  type="button"
+                  onClick={() => setMobShowStickers((v) => !v)}
+                  style={{ width: 34, height: 34, borderRadius: '50%', display: 'grid', placeItems: 'center', color: mobShowStickers ? '#f0abfc' : 'rgba(255,255,255,0.75)', flexShrink: 0 }}
+                  aria-label="Stickers"
+                >
+                  <Smile size={18} />
+                </button>
+                <input
+                  autoFocus
+                  type="text"
+                  maxLength={280}
+                  value={mobText}
+                  onChange={(e) => setMobText(e.target.value)}
+                  placeholder="Say something nice or @mention..."
+                  style={{
+                    flex: 1,
+                    background: 'transparent',
+                    border: 'none',
+                    outline: 'none',
+                    fontSize: 13,
+                    color: '#fff',
+                    minWidth: 0,
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={!mobText.trim()}
+                  style={{ height: 34, padding: '0 12px', borderRadius: 999, fontSize: 12 }}
+                >
+                  <Send size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobComposerOpen(false);
+                    setMobShowStickers(false);
+                  }}
+                  style={{ width: 32, height: 32, borderRadius: '50%', background: 'rgba(255,255,255,0.1)', display: 'grid', placeItems: 'center', color: 'rgba(255,255,255,0.75)', flexShrink: 0 }}
+                  aria-label="Close chat input"
+                >
+                  <X size={14} />
+                </button>
+              </form>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="mob-say-hi-pill glass-pill"
+                onClick={() => setMobComposerOpen(true)}
+              >
+                <MessageCircle size={15} />
+                <span>Say hi...</span>
+              </button>
+              <button
+                type="button"
+                className={`mob-dock-circle ${isSeated ? (isMuted ? 'mic-muted' : 'mic-live') : 'mic-listener'}`}
+                onClick={handleQuickPrimaryMicAction}
+                aria-label={isSeated ? (isMuted ? 'Unmute mic' : 'Mute mic') : 'Take mic seat'}
+              >
+                {isSeated ? isMuted ? <MicOff size={18} /> : <Mic size={18} /> : <Mic size={18} />}
+              </button>
+              <button
+                type="button"
+                className="mob-dock-circle glass-pill"
+                onClick={() => setModal('soundboard')}
+                aria-label="Reactions and soundboard"
+              >
+                <Sparkles size={18} color="#fde047" />
+              </button>
+              <button
+                type="button"
+                className="mob-dock-circle gift-cta"
+                onClick={() => {
+                  setGiftTargetId(undefined);
+                  setModal('gift');
+                }}
+                aria-label="Send gift"
+              >
+                <Gift size={18} />
+              </button>
+              <button
+                type="button"
+                className="mob-dock-circle glass-pill"
+                onClick={() => setModal('mobile_tools')}
+                aria-label="Room tools"
+              >
+                <Menu size={18} />
+                {room.seatQueue.length > 0 && <span className="badge-dot">{room.seatQueue.length}</span>}
+              </button>
+            </>
+          )}
+        </nav>
+      </div>
+
+      {/* ================= MODALS & MOBILE BOTTOM SHEETS ================= */}
+      {modal === 'gift' && (
+        <GiftModal
+          room={room}
+          initialTargetId={giftTargetId}
+          onSendGift={(giftId, count, targetId) => void sendRoomAction({ type: 'send_gift', giftId, count, targetId })}
+          onClose={() => setModal(null)}
+        />
       )}
 
-      {/* MODALS / MOBILE BOTTOM SHEETS */}
+      {modal === 'info' && (
+        <RoomInfoModal
+          room={room}
+          connStatus={connStatus}
+          audioModeLabel={audioModeLabel}
+          isFollowed={isFollowed}
+          copiedKey={copiedKey}
+          onCopy={handleCopy}
+          onToggleFollow={handleToggleFollow}
+          onOpenRules={() => setModal('rules')}
+          onOpenAudio={() => setModal('audio')}
+          onClose={() => setModal(null)}
+        />
+      )}
+
       {modal === 'music' && (
         <MusicModal
           room={room}
@@ -1330,34 +1726,54 @@ export function VoicePartyRoom() {
         <div className="modal-backdrop" onClick={() => setModal(null)}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Room tools">
             <div className="modal-header">
-              <h3><Settings size={16} /> Room Tools</h3>
+              <h3><Settings size={16} color="#e879f9" /> Room Tools</h3>
               <button type="button" className="icon-btn" onClick={() => setModal(null)} aria-label="Close"><X size={16} /></button>
             </div>
             <div className="modal-body">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <button type="button" className="btn-ghost" onClick={() => setModal('participants')}>
-                  <Users size={15} /> Participants ({onlineCount})
-                </button>
-                <button type="button" className="btn-ghost" onClick={() => setModal('queue')}>
-                  Seat Queue ({room.seatQueue.length})
-                </button>
-                <button type="button" className="btn-ghost" onClick={() => setModal('settings')}>
-                  <Settings size={15} /> Room Settings
-                </button>
-                <button type="button" className="btn-ghost" onClick={() => setModal('rules')}>
-                  <BookOpen size={15} /> Rules Board
-                </button>
-                <button type="button" className="btn-gold" onClick={() => setModal('demo')}>
-                  <FlaskConical size={15} /> Demo Lab
-                </button>
-                <button type="button" className="btn-ghost" onClick={() => { setModal(null); setMinimized(true); }}>
-                  <Minimize2 size={15} /> Minimize
-                </button>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                {[
+                  { label: 'Music', icon: <Music size={19} color="#f472b6" />, act: () => setModal('music') },
+                  { label: 'Audio', icon: <Sliders size={19} color="#38bdf8" />, act: () => setModal('audio') },
+                  { label: `Queue (${room.seatQueue.length})`, icon: <Users size={19} color="#a78bfa" />, act: () => setModal('queue') },
+                  { label: 'Room Admin', icon: <Settings size={19} color="#e2e8f0" />, act: () => setModal('settings') },
+                  { label: 'Rules', icon: <BookOpen size={19} color="#fde047" />, act: () => setModal('rules') },
+                  {
+                    label: 'Clear Chat',
+                    icon: <Trash2 size={19} color="#fda4af" />,
+                    act: () => {
+                      setClearedBeforeTs(Date.now());
+                      setModal(null);
+                      pushToast('Chat cleared locally.', 'info');
+                    },
+                  },
+                ].map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="list-card"
+                    style={{
+                      flexDirection: 'column',
+                      justifyContent: 'center',
+                      gap: 6,
+                      padding: '13px 6px',
+                      minHeight: 74,
+                      cursor: 'pointer',
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                    onClick={item.act}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
               </div>
+
               {isSeated && (
                 <button
                   type="button"
                   className="btn-danger"
+                  style={{ height: 44 }}
                   onClick={() => {
                     void sendRoomAction({ type: 'leave_seat' });
                     setModal(null);
@@ -1366,6 +1782,21 @@ export function VoicePartyRoom() {
                   Step Off Mic Seat
                 </button>
               )}
+
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{
+                  height: 44,
+                  background: 'rgba(245,158,11,0.12)',
+                  borderColor: 'rgba(251,191,36,0.34)',
+                  color: '#fde68a',
+                  fontWeight: 700,
+                }}
+                onClick={() => setModal('demo')}
+              >
+                <FlaskConical size={15} /> Open Demo Lab Simulator
+              </button>
             </div>
           </div>
         </div>
@@ -1373,10 +1804,10 @@ export function VoicePartyRoom() {
 
       {(modal === 'participants' || modal === 'queue' || modal === 'settings') && (
         <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={modal} style={{ height: '74dvh' }}>
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={modal} style={{ height: '76dvh' }}>
             <div className="modal-header">
               <h3 style={{ textTransform: 'capitalize' }}>
-                {modal === 'participants' ? `Participants (${onlineCount})` : modal === 'queue' ? `Seat Queue (${room.seatQueue.length})` : 'Room Settings'}
+                {modal === 'participants' ? `People (${onlineCount})` : modal === 'queue' ? `Seat Queue (${room.seatQueue.length})` : 'Room Settings'}
               </h3>
               <button type="button" className="icon-btn" onClick={() => setModal(null)} aria-label="Close"><X size={16} /></button>
             </div>
@@ -1389,6 +1820,7 @@ export function VoicePartyRoom() {
                   onMention={(name) => {
                     setPrefillMention({ name, ts: Date.now() });
                     setModal(null);
+                    setMobComposerOpen(true);
                   }}
                 />
               )}

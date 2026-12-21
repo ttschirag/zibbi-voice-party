@@ -3,8 +3,13 @@
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  Check,
+  Copy,
+  Flame,
   FlaskConical,
   Gift,
+  Heart,
+  Link2,
   Lock,
   Mic,
   MicOff,
@@ -23,8 +28,16 @@ import {
   X,
 } from 'lucide-react';
 import type { AudioDiagnostics } from '@/lib/client/webrtc-engine';
-import { BUILT_IN_TRACKS, SOUNDBOARD_COOLDOWN_MS, SOUNDBOARD_EFFECTS } from '@/lib/constants';
-import type { AudioQualityMode, Participant, ReactionKind, RoomSnapshot, SeatState, SoundEffectId } from '@/lib/types';
+import { BUILT_IN_TRACKS, QUICK_GIFTS, SOUNDBOARD_COOLDOWN_MS, SOUNDBOARD_EFFECTS } from '@/lib/constants';
+import type {
+  AudioQualityMode,
+  ConnectionStatus,
+  Participant,
+  ReactionKind,
+  RoomSnapshot,
+  SeatState,
+  SoundEffectId,
+} from '@/lib/types';
 import { AvatarSvg } from './AvatarSvg';
 
 function ModalFrame({ title, icon, onClose, children }: { title: string; icon: React.ReactNode; onClose: () => void; children: React.ReactNode }) {
@@ -995,6 +1008,250 @@ export function DemoLabModal({
       >
         Clear Simulated Users ({botCount})
       </button>
+    </ModalFrame>
+  );
+}
+
+/* ---------- HERO GIFT MODAL ---------- */
+export function GiftModal({
+  room,
+  initialTargetId,
+  onSendGift,
+  onClose,
+}: {
+  room: RoomSnapshot;
+  initialTargetId?: string;
+  onSendGift: (giftId: string, count: number, targetId?: string) => void;
+  onClose: () => void;
+}) {
+  const seated = Object.values(room.participants).filter((p) => p.seatIndex !== null);
+  const [targetId, setTargetId] = useState(initialTargetId || '');
+  const [qty, setQty] = useState(1);
+
+  return (
+    <ModalFrame title="Send Virtual Gift" icon={<Gift size={17} color="#f472b6" />} onClose={onClose}>
+      {/* Target speaker pills */}
+      <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }}>
+        <button
+          type="button"
+          onClick={() => setTargetId('')}
+          style={{
+            padding: '5px 12px',
+            borderRadius: 999,
+            fontSize: 11.5,
+            fontWeight: 700,
+            flexShrink: 0,
+            background: !targetId ? 'linear-gradient(135deg, #ec4899, #f59e0b)' : 'rgba(255,255,255,0.06)',
+            border: !targetId ? '1px solid transparent' : '1px solid rgba(255,255,255,0.12)',
+            color: '#fff',
+          }}
+        >
+          First Seated
+        </button>
+        {seated.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => setTargetId(p.id)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 10px 4px 5px',
+              borderRadius: 999,
+              fontSize: 11.5,
+              fontWeight: 600,
+              flexShrink: 0,
+              background: targetId === p.id ? 'rgba(236,72,153,0.32)' : 'rgba(255,255,255,0.06)',
+              border: targetId === p.id ? '1px solid rgba(244,114,182,0.7)' : '1px solid rgba(255,255,255,0.12)',
+              color: '#fff',
+            }}
+          >
+            <AvatarSvg avatarId={p.avatarId} size={20} />
+            <span>{p.name}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* Gift Grid */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+        {QUICK_GIFTS.map((g) => (
+          <button
+            key={g.id}
+            type="button"
+            className="list-card"
+            style={{
+              flexDirection: 'column',
+              gap: 4,
+              padding: '13px 6px',
+              cursor: 'pointer',
+              borderColor: `${g.color}44`,
+              transition: 'transform 0.16s cubic-bezier(0.16,1,0.3,1), border-color 0.15s ease',
+            }}
+            onClick={() => {
+              onSendGift(g.id, qty, targetId || undefined);
+              onClose();
+            }}
+          >
+            <span style={{ fontSize: 28, lineHeight: 1 }}>{g.emoji}</span>
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fff' }}>{g.name}</span>
+            <span className="tabular-nums" style={{ fontSize: 10.5, fontWeight: 700, color: '#fde047' }}>
+              +{g.value * qty} Charm
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Combo quantity selector */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+        <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>Combo Quantity</span>
+        <div style={{ display: 'flex', gap: 6 }}>
+          {[1, 5, 10, 66].map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => setQty(c)}
+              style={{
+                padding: '5px 11px',
+                borderRadius: 10,
+                fontSize: 12,
+                fontWeight: 800,
+                background: qty === c ? 'linear-gradient(135deg, #fde047, #f59e0b)' : 'rgba(255,255,255,0.08)',
+                color: qty === c ? '#1c0f00' : '#fff',
+              }}
+            >
+              ×{c}
+            </button>
+          ))}
+        </div>
+      </div>
+    </ModalFrame>
+  );
+}
+
+/* ---------- ROOM INFO SHEET (Copy ID, Invite, Follow, Rules, Mode & Status) ---------- */
+export function RoomInfoModal({
+  room,
+  connStatus,
+  audioModeLabel,
+  isFollowed,
+  copiedKey,
+  onCopy,
+  onToggleFollow,
+  onOpenRules,
+  onOpenAudio,
+  onClose,
+}: {
+  room: RoomSnapshot;
+  connStatus: ConnectionStatus;
+  audioModeLabel: string;
+  isFollowed: boolean;
+  copiedKey: 'id' | 'url' | null;
+  onCopy: (kind: 'id' | 'url') => void;
+  onToggleFollow: () => void;
+  onOpenRules: () => void;
+  onOpenAudio: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <ModalFrame title={room.title} icon={<Sparkles size={17} color="#e879f9" />} onClose={onClose}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span className="meta-pill">{room.roomId}</span>
+          <span className="meta-pill heat">
+            <Flame size={10} /> {room.heatScore.toLocaleString()}
+          </span>
+          <span className="meta-pill">{room.layout}-Seat • {room.seatMode === 'free' ? 'Free Mic' : 'Queue'}</span>
+        </div>
+        <span
+          className="meta-pill"
+          style={{ color: connStatus === 'ws' ? '#6ee7b7' : connStatus === 'polling' ? '#bae6fd' : '#fde68a' }}
+        >
+          ● {connStatus === 'ws' ? 'Live WS' : connStatus === 'polling' ? 'Live Sync' : connStatus}
+        </span>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+        <button type="button" className="btn-ghost" style={{ height: 42 }} onClick={() => onCopy('id')}>
+          {copiedKey === 'id' ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
+          {copiedKey === 'id' ? 'Copied ID' : 'Copy ID'}
+        </button>
+        <button type="button" className="btn-primary" style={{ height: 42 }} onClick={() => onCopy('url')}>
+          {copiedKey === 'url' ? <Check size={14} /> : <Link2 size={14} />}
+          {copiedKey === 'url' ? 'Copied Link' : 'Share Invite'}
+        </button>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+        <button
+          type="button"
+          className={isFollowed ? 'btn-gold' : 'btn-ghost'}
+          style={{ height: 40 }}
+          onClick={onToggleFollow}
+        >
+          <Heart size={14} fill={isFollowed ? 'currentColor' : 'none'} />
+          {isFollowed ? 'Following' : 'Follow Room'}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost"
+          style={{ height: 40, color: '#6ee7b7', borderColor: 'rgba(52,211,153,0.34)' }}
+          onClick={() => {
+            onClose();
+            onOpenAudio();
+          }}
+        >
+          <Radio size={14} /> {audioModeLabel}
+        </button>
+      </div>
+
+      {room.eventBanner && (
+        <div
+          style={{
+            padding: 12,
+            borderRadius: 14,
+            background: 'linear-gradient(135deg, rgba(168,85,247,0.18), rgba(236,72,153,0.14))',
+            border: '1px solid rgba(192,132,252,0.32)',
+          }}
+        >
+          <div style={{ fontSize: 10.5, fontWeight: 800, color: '#fde047', letterSpacing: '0.06em', marginBottom: 2 }}>
+            ROOM EVENT
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#fff' }}>{room.eventBanner.title}</div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>{room.eventBanner.scheduledFor}</div>
+        </div>
+      )}
+
+      <div
+        style={{
+          padding: 12,
+          borderRadius: 14,
+          background: 'rgba(255,255,255,0.05)',
+          border: '1px solid rgba(255,255,255,0.08)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 800, color: '#fde68a' }}>Room Rules Board</span>
+          <button
+            type="button"
+            style={{ fontSize: 11, color: '#e879f9', fontWeight: 700 }}
+            onClick={() => {
+              onClose();
+              onOpenRules();
+            }}
+          >
+            Edit / Full View
+          </button>
+        </div>
+        <p style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45, marginBottom: 8 }}>
+          {room.welcomeMessage}
+        </p>
+        <ul style={{ paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'rgba(226,232,240,0.8)' }}>
+          {room.rules.slice(0, 4).map((r, i) => (
+            <li key={i}>{r}</li>
+          ))}
+        </ul>
+      </div>
     </ModalFrame>
   );
 }

@@ -14,58 +14,58 @@ export interface ThemeConfig {
 export const ROOM_THEMES: ThemeConfig[] = [
   {
     id: 'midnight',
-    name: 'Midnight Violet',
-    subtitle: 'Signature Zibbi lounge',
+    name: 'Midnight Neon',
+    subtitle: 'Signature Zibbi violet & magenta lounge',
     bgGradient:
-      'radial-gradient(ellipse 90% 60% at 50% -10%, rgba(139, 92, 246, 0.36), transparent 62%), radial-gradient(ellipse 70% 55% at 88% 92%, rgba(236, 72, 153, 0.2), transparent 60%), radial-gradient(ellipse 65% 50% at 10% 70%, rgba(56, 189, 248, 0.14), transparent 58%), linear-gradient(165deg, #0b071a 0%, #120b2d 46%, #070412 100%)',
-    stageGlow: 'rgba(139, 92, 246, 0.35)',
-    accent: '#a78bfa',
-    accentSecondary: '#f472b6',
-    swatch: 'linear-gradient(135deg, #6d28d9, #ec4899)',
+      'radial-gradient(circle at 50% 22%, rgba(168, 85, 247, 0.28) 0%, transparent 48%), radial-gradient(circle at 15% 85%, rgba(236, 72, 153, 0.2) 0%, transparent 45%), radial-gradient(circle at 85% 75%, rgba(56, 189, 248, 0.16) 0%, transparent 45%), linear-gradient(180deg, #0b091c 0%, #0d0a22 50%, #080714 100%)',
+    stageGlow: 'rgba(168, 85, 247, 0.34)',
+    accent: '#a855f7',
+    accentSecondary: '#ec4899',
+    swatch: 'linear-gradient(135deg, #a855f7, #ec4899)',
+  },
+  {
+    id: 'velvet',
+    name: 'Lo-Fi Velvet',
+    subtitle: 'Warm amber & plum late-night studio',
+    bgGradient:
+      'radial-gradient(circle at 50% 22%, rgba(245, 158, 11, 0.24) 0%, transparent 48%), radial-gradient(circle at 18% 82%, rgba(217, 70, 239, 0.18) 0%, transparent 45%), radial-gradient(circle at 85% 70%, rgba(139, 92, 246, 0.16) 0%, transparent 45%), linear-gradient(180deg, #160d1e 0%, #1c1026 50%, #0e0814 100%)',
+    stageGlow: 'rgba(245, 158, 11, 0.3)',
+    accent: '#f59e0b',
+    accentSecondary: '#d946ef',
+    swatch: 'linear-gradient(135deg, #fbbf24, #c026d3)',
+  },
+  {
+    id: 'ocean',
+    name: 'Starlight Rooftop',
+    subtitle: 'Crisp sky-blue & indigo night air',
+    bgGradient:
+      'radial-gradient(circle at 50% 22%, rgba(56, 189, 248, 0.26) 0%, transparent 48%), radial-gradient(circle at 20% 80%, rgba(99, 102, 241, 0.22) 0%, transparent 45%), radial-gradient(circle at 85% 80%, rgba(16, 185, 129, 0.14) 0%, transparent 45%), linear-gradient(180deg, #071121 0%, #0a172e 50%, #050a14 100%)',
+    stageGlow: 'rgba(56, 189, 248, 0.3)',
+    accent: '#38bdf8',
+    accentSecondary: '#6366f1',
+    swatch: 'linear-gradient(135deg, #38bdf8, #4f46e5)',
+  },
+  {
+    id: 'aurora',
+    name: 'Sunset Lounge',
+    subtitle: 'Golden rose & tangerine after-hours',
+    bgGradient:
+      'radial-gradient(circle at 50% 22%, rgba(251, 113, 133, 0.28) 0%, transparent 48%), radial-gradient(circle at 20% 85%, rgba(249, 115, 22, 0.22) 0%, transparent 45%), radial-gradient(circle at 85% 75%, rgba(192, 38, 211, 0.18) 0%, transparent 45%), linear-gradient(180deg, #1a0b18 0%, #240e1f 50%, #110712 100%)',
+    stageGlow: 'rgba(251, 113, 133, 0.32)',
+    accent: '#fb7185',
+    accentSecondary: '#f97316',
+    swatch: 'linear-gradient(135deg, #fb7185, #f97316)',
   },
   {
     id: 'cyber',
     name: 'Cyber Tokyo',
-    subtitle: 'Electric magenta & cyan',
+    subtitle: 'Electric cyan & neon crimson',
     bgGradient:
-      'radial-gradient(ellipse 85% 55% at 50% -15%, rgba(34, 211, 238, 0.3), transparent 60%), radial-gradient(ellipse 75% 55% at 90% 80%, rgba(244, 63, 94, 0.25), transparent 60%), radial-gradient(ellipse 60% 45% at 12% 35%, rgba(99, 102, 241, 0.2), transparent 60%), linear-gradient(165deg, #050a18 0%, #0d1230 50%, #05060f 100%)',
+      'radial-gradient(circle at 50% 20%, rgba(34, 211, 238, 0.25) 0%, transparent 48%), radial-gradient(circle at 86% 80%, rgba(244, 63, 94, 0.24) 0%, transparent 45%), radial-gradient(circle at 12% 35%, rgba(99, 102, 241, 0.18) 0%, transparent 45%), linear-gradient(180deg, #050a18 0%, #0d1230 50%, #05060f 100%)',
     stageGlow: 'rgba(34, 211, 238, 0.32)',
     accent: '#22d3ee',
     accentSecondary: '#fb7185',
     swatch: 'linear-gradient(135deg, #06b6d4, #f43f5e)',
-  },
-  {
-    id: 'velvet',
-    name: 'Velvet Gold',
-    subtitle: 'VIP penthouse aura',
-    bgGradient:
-      'radial-gradient(ellipse 85% 55% at 50% -12%, rgba(245, 158, 11, 0.28), transparent 62%), radial-gradient(ellipse 70% 50% at 85% 88%, rgba(168, 85, 247, 0.22), transparent 60%), radial-gradient(ellipse 60% 45% at 12% 72%, rgba(217, 119, 6, 0.16), transparent 60%), linear-gradient(165deg, #130b14 0%, #1c1020 48%, #0a060b 100%)',
-    stageGlow: 'rgba(245, 158, 11, 0.3)',
-    accent: '#fbbf24',
-    accentSecondary: '#c084fc',
-    swatch: 'linear-gradient(135deg, #f59e0b, #7e22ce)',
-  },
-  {
-    id: 'ocean',
-    name: 'Ocean Pulse',
-    subtitle: 'Deep indigo acoustics',
-    bgGradient:
-      'radial-gradient(ellipse 85% 60% at 50% -10%, rgba(56, 189, 248, 0.3), transparent 60%), radial-gradient(ellipse 70% 50% at 82% 85%, rgba(45, 212, 191, 0.22), transparent 60%), radial-gradient(ellipse 60% 50% at 12% 55%, rgba(79, 70, 229, 0.2), transparent 58%), linear-gradient(165deg, #050f1c 0%, #091c34 50%, #040912 100%)',
-    stageGlow: 'rgba(45, 212, 191, 0.3)',
-    accent: '#2dd4bf',
-    accentSecondary: '#60a5fa',
-    swatch: 'linear-gradient(135deg, #0ea5e9, #14b8a6)',
-  },
-  {
-    id: 'aurora',
-    name: 'Rose Aurora',
-    subtitle: 'Late-night chill wave',
-    bgGradient:
-      'radial-gradient(ellipse 85% 55% at 50% -12%, rgba(244, 114, 182, 0.32), transparent 60%), radial-gradient(ellipse 75% 55% at 15% 88%, rgba(129, 140, 248, 0.26), transparent 60%), radial-gradient(ellipse 55% 45% at 88% 35%, rgba(251, 146, 60, 0.16), transparent 58%), linear-gradient(165deg, #16081a 0%, #200d2a 50%, #0a040f 100%)',
-    stageGlow: 'rgba(244, 114, 182, 0.34)',
-    accent: '#f472b6',
-    accentSecondary: '#818cf8',
-    swatch: 'linear-gradient(135deg, #ec4899, #6366f1)',
   },
 ];
 

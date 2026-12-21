@@ -1,6 +1,6 @@
 'use client';
 
-import { Maximize2, Mic, MicOff, PhoneOff, Radio } from 'lucide-react';
+import { Maximize2, Mic, MicOff, Radio, X } from 'lucide-react';
 import type { Participant, RoomSnapshot } from '@/lib/types';
 import { AvatarSvg } from './AvatarSvg';
 
@@ -24,7 +24,6 @@ export function FloatingMiniPlayer({
   const isSeated = me?.seatIndex !== null && me?.seatIndex !== undefined;
   const isMuted = Boolean(me && (me.isSelfMuted || me.mutedByStaff));
 
-  // Find who is currently speaking
   const activeSpeaker = Object.values(room.participants).find((p) => {
     if (p.seatIndex === null) return false;
     if (p.isBot && p.botSpeaking) return true;
@@ -33,43 +32,47 @@ export function FloatingMiniPlayer({
 
   return (
     <div className="mini-player-dock" role="region" aria-label="Minimized voice room player">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+      <button
+        type="button"
+        onClick={onRestore}
+        style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1, textAlign: 'left' }}
+      >
         <div style={{ position: 'relative', flexShrink: 0 }}>
           <AvatarSvg avatarId={activeSpeaker?.avatarId ?? me?.avatarId ?? 'nova'} size={38} />
-          {activeSpeaker && (
-            <span
-              style={{
-                position: 'absolute',
-                inset: -3,
-                borderRadius: '50%',
-                border: '2px solid #34d399',
-                boxShadow: '0 0 12px rgba(52,211,153,0.7)',
-              }}
-            />
-          )}
+          <span
+            style={{
+              position: 'absolute',
+              bottom: -1,
+              right: -1,
+              width: 11,
+              height: 11,
+              borderRadius: '50%',
+              background: '#10b981',
+              border: '2px solid #121024',
+              boxShadow: activeSpeaker ? '0 0 10px rgba(52,211,153,0.9)' : undefined,
+            }}
+          />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 13, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 160 }}>
+          <div style={{ fontFamily: 'var(--font-head)', fontSize: 12.5, fontWeight: 700, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 165 }}>
             {room.title}
           </div>
-          <div style={{ fontSize: 11, color: activeSpeaker ? '#6ee7b7' : 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
+          <div style={{ fontSize: 10.5, color: activeSpeaker ? '#6ee7b7' : 'rgba(110,231,183,0.85)', display: 'flex', alignItems: 'center', gap: 4 }}>
             {activeSpeaker ? (
               <>
-                <span className="eq-bars" style={{ height: 10 }}>
-                  <i />
-                  <i />
-                  <i />
+                <span className="eq-bars" style={{ height: 9 }}>
+                  <i /><i /><i />
                 </span>
-                {activeSpeaker.name} speaking
+                {activeSpeaker.name} live
               </>
             ) : (
               <>
-                <Radio size={10} /> Audio active • {Object.keys(room.participants).length} online
+                <Radio size={9} /> Audio active • Tap to return
               </>
             )}
           </div>
         </div>
-      </div>
+      </button>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
         {isSeated && (
@@ -77,31 +80,37 @@ export function FloatingMiniPlayer({
             type="button"
             className="icon-btn"
             style={{
-              background: isMuted ? 'rgba(225,29,72,0.32)' : 'rgba(16,185,129,0.28)',
-              borderColor: isMuted ? 'rgba(251,113,133,0.6)' : 'rgba(52,211,153,0.6)',
-              color: '#fff',
+              width: 34,
+              height: 34,
+              background: isMuted ? 'rgba(244,63,94,0.28)' : '#10b981',
+              borderColor: isMuted ? 'rgba(251,113,133,0.55)' : 'transparent',
+              color: isMuted ? '#ffe4e6' : '#022c22',
             }}
             onClick={onToggleMute}
             aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
           >
-            {isMuted ? <MicOff size={16} /> : <Mic size={16} />}
+            {isMuted ? <MicOff size={15} /> : <Mic size={15} />}
           </button>
         )}
         <button
           type="button"
-          className="btn-primary"
-          style={{ padding: '7px 12px', fontSize: 12, borderRadius: 99 }}
+          className="icon-btn"
+          style={{ width: 34, height: 34 }}
           onClick={onRestore}
+          aria-label="Return to room"
+          title="Return to room"
         >
-          <Maximize2 size={13} /> Return
+          <Maximize2 size={14} />
         </button>
         <button
           type="button"
           className="icon-btn danger"
+          style={{ width: 34, height: 34 }}
           onClick={onExit}
           aria-label="Exit room"
+          title="Exit room"
         >
-          <PhoneOff size={15} />
+          <X size={15} />
         </button>
       </div>
     </div>
