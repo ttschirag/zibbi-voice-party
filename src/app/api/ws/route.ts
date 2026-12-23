@@ -5,6 +5,7 @@ import {
   ensureRoom,
   registerSocket,
   relaySignal,
+  touchSocketParticipant,
   unregisterSocket,
 } from '@/lib/server/hub';
 import { makeId, sanitizeRoomForUser } from '@/lib/server/room-engine';
@@ -13,7 +14,7 @@ import type { RoomActionPayload, WebRTCSignalPayload } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 
 type IncomingWsMessage =
-  | { kind: 'action'; payload: RoomActionPayload }
+  | { kind: 'action'; requestId?: string; payload: RoomActionPayload }
   | { kind: 'signal'; roomId: string; signal: WebRTCSignalPayload }
   | { kind: 'ping' }
   | { kind: 'sync' };
@@ -48,11 +49,13 @@ export async function GET(req: Request) {
           const msg = JSON.parse(text) as IncomingWsMessage;
 
           if (msg.kind === 'ping') {
+            await touchSocketParticipant(roomId, clientId);
             ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
             return;
           }
 
           if (msg.kind === 'sync') {
+            await touchSocketParticipant(roomId, clientId);
             const rt = await ensureRoom(roomId);
             ws.send(
               JSON.stringify({
@@ -76,6 +79,17 @@ export async function GET(req: Request) {
               roomId,
               actorId: clientId,
             });
+            if (msg.requestId) {
+              ws.send(
+                JSON.stringify({
+                  type: 'action_ack',
+                  eventId: makeId('ack'),
+                  requestId: msg.requestId,
+                  result: res,
+                }),
+              );
+              return;
+            }
             if (!res.ok) {
               ws.send(
                 JSON.stringify({
@@ -86,7 +100,6 @@ export async function GET(req: Request) {
                 }),
               );
             } else if (msg.payload.action.type === 'heartbeat' && res.room) {
-              // Lightweight direct ack for heartbeat
               ws.send(
                 JSON.stringify({
                   type: 'snapshot',

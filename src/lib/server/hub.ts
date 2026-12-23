@@ -61,6 +61,22 @@ export async function ensureRoom(rawRoomId: string): Promise<RoomRuntime> {
   return rt;
 }
 
+export function isSocketConnected(roomId: string, clientId: string): boolean {
+  const hub = getHub();
+  const id = formatRoomId(roomId) || DEFAULT_ROOM_ID;
+  const entry = hub.socketsByRoom.get(id)?.get(clientId);
+  return Boolean(entry && entry.ws.readyState === 1);
+}
+
+export async function touchSocketParticipant(roomId: string, clientId: string): Promise<void> {
+  const id = formatRoomId(roomId) || DEFAULT_ROOM_ID;
+  const rt = await ensureRoom(id);
+  const p = rt.state.participants[clientId];
+  if (p) {
+    p.lastSeen = Date.now();
+  }
+}
+
 export function listActiveRooms(): Array<{
   roomId: string;
   title: string;
@@ -84,7 +100,7 @@ export function listActiveRooms(): Array<{
   }> = [];
 
   for (const rt of hub.rooms.values()) {
-    checkTimersAndPresence(rt);
+    checkTimersAndPresence(rt, (uid) => isSocketConnected(rt.state.roomId, uid));
     const participants = Object.values(rt.state.participants);
     list.push({
       roomId: rt.state.roomId,
@@ -157,7 +173,11 @@ export function broadcastToRoom(roomId: string, event: ServerEvent, targetId?: s
 export async function dispatchRoomAction(payload: RoomActionPayload): Promise<RoomActionResult> {
   const roomId = formatRoomId(payload.roomId) || DEFAULT_ROOM_ID;
   const rt = await ensureRoom(roomId);
-  const result = applyRoomAction(rt, { ...payload, roomId });
+  const result = applyRoomAction(
+    rt,
+    { ...payload, roomId },
+    { isUserConnected: (uid) => isSocketConnected(roomId, uid) },
+  );
 
   if (result.ok) {
     // Persist optionally to Upstash Redis (non-blocking)
@@ -199,7 +219,7 @@ export async function getSyncPayload(
   sinceTs = 0,
 ): Promise<{ room: RoomSnapshot; events: ServerEvent[] }> {
   const rt = await ensureRoom(rawRoomId);
-  const changed = checkTimersAndPresence(rt);
+  const changed = checkTimersAndPresence(rt, (uid) => isSocketConnected(rt.state.roomId, uid));
   if (changed) {
     broadcastToRoom(rt.state.roomId, {
       type: 'snapshot',

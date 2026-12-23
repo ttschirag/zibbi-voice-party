@@ -39,6 +39,7 @@ import {
   playSoundEffect,
   resumeAudioContext,
 } from '@/lib/client/audio-engine';
+import { BackgroundSessionManager } from '@/lib/client/background-session';
 import { RoomTransport } from '@/lib/client/room-transport';
 import { WebRTCVoiceEngine, type AudioDiagnostics } from '@/lib/client/webrtc-engine';
 import {
@@ -56,6 +57,7 @@ import type {
   Participant,
   ReactionKind,
   RoomActionPayload,
+  RoomActionResult,
   RoomSnapshot,
   SeatReactionEvent,
   SeatState,
@@ -188,12 +190,33 @@ export function VoicePartyRoom() {
   const transportRef = useRef<RoomTransport | null>(null);
   const webrtcRef = useRef<WebRTCVoiceEngine | null>(null);
   const musicSynthRef = useRef<MusicSynthEngine | null>(null);
+  const bgSessionRef = useRef<BackgroundSessionManager | null>(null);
   const customAudioRef = useRef<HTMLAudioElement | null>(null);
   const customAudioUrlRef = useRef<string | null>(null);
   const musicVolumeRef = useRef(musicVolume);
   musicVolumeRef.current = musicVolume;
   const sfxVolumeRef = useRef(sfxVolume);
   sfxVolumeRef.current = sfxVolume;
+
+  // Always-fresh refs for background handlers & transparent rejoin after server restart
+  const roomRef = useRef<RoomSnapshot | null>(null);
+  const lastKnownRoomRef = useRef<RoomSnapshot | null>(null);
+  const lastKnownMeRef = useRef<Participant | null>(null);
+  const lastKnownPasscodeRef = useRef<string | undefined>(undefined);
+  const inRoomRef = useRef(false);
+  const wasRemovedRef = useRef(false);
+  const savedNameRef = useRef(savedName);
+  savedNameRef.current = savedName;
+  const savedAvatarRef = useRef(savedAvatar);
+  savedAvatarRef.current = savedAvatar;
+  const savedVipRef = useRef(savedVip);
+  savedVipRef.current = savedVip;
+  const handleToggleSelfMuteRef = useRef<() => void>(() => {});
+  const handleEnableAudioRef = useRef<() => Promise<void>>(async () => {});
+
+  roomRef.current = room;
+  inRoomRef.current = inRoom;
+  if (room) lastKnownRoomRef.current = room;
 
   const pushToast = useCallback((message: string, level: ToastItem['level'] = 'info') => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
@@ -224,7 +247,14 @@ export function VoicePartyRoom() {
     }
 
     musicSynthRef.current = new MusicSynthEngine();
+    bgSessionRef.current = new BackgroundSessionManager({
+      onToggleMute: () => handleToggleSelfMuteRef.current(),
+      onResumeAudio: () => {
+        void handleEnableAudioRef.current();
+      },
+    });
     return () => {
+      bgSessionRef.current?.stop();
       musicSynthRef.current?.stop();
       if (customAudioUrlRef.current) URL.revokeObjectURL(customAudioUrlRef.current);
       webrtcRef.current?.destroy();
@@ -233,6 +263,9 @@ export function VoicePartyRoom() {
   }, []);
 
   const me: Participant | undefined = room && clientId ? room.participants[clientId] : undefined;
+  const meRef = useRef<Participant | undefined>(me);
+  meRef.current = me;
+  if (me) lastKnownMeRef.current = me;
 
   useEffect(() => {
     if (sfxCooldownUntil <= Date.now() && slowCooldownUntil <= Date.now()) return;
@@ -244,9 +277,12 @@ export function VoicePartyRoom() {
   const slowModeLeftSec = Math.max(0, Math.ceil((slowCooldownUntil - nowTick) / 1000));
 
   const teardownRoom = useCallback((sendLeave = true) => {
+    wasRemovedRef.current = true;
+    inRoomRef.current = false;
     if (sendLeave && transportRef.current) {
       void transportRef.current.sendAction({ type: 'leave_room' }, true);
     }
+    bgSessionRef.current?.stop();
     musicSynthRef.current?.stop();
     if (customAudioRef.current) {
       customAudioRef.current.pause();
@@ -256,6 +292,9 @@ export function VoicePartyRoom() {
     webrtcRef.current = null;
     transportRef.current?.destroy();
     transportRef.current = null;
+    lastKnownRoomRef.current = null;
+    lastKnownMeRef.current = null;
+    lastKnownPasscodeRef.current = undefined;
     setRoom(null);
     setInRoom(false);
     setMinimized(false);
@@ -277,6 +316,50 @@ export function VoicePartyRoom() {
     } catch {
       // Ignore
     }
+  }, []);
+
+  const performSilentRejoin = useCallback(async (): Promise<boolean> => {
+    if (!inRoomRef.current || wasRemovedRef.current || !transportRef.current) return false;
+    const prevMe = meRef.current ?? lastKnownMeRef.current;
+    const prevRoom = roomRef.current ?? lastKnownRoomRef.current;
+    const res = await transportRef.current.sendAction(
+      {
+        type: 'join_room',
+        name: prevMe?.name || savedNameRef.current || 'Guest',
+        avatarId: prevMe?.avatarId || savedAvatarRef.current || 'nova',
+        vipLevel: prevMe?.vipLevel ?? savedVipRef.current ?? 0,
+        isSilentReconnect: true,
+        passcode: lastKnownPasscodeRef.current,
+        restore: {
+          seatIndex: prevMe?.seatIndex ?? null,
+          isSelfMuted: Boolean(prevMe?.isSelfMuted),
+          roleHint: prevMe?.role,
+          roomSettings: prevRoom
+            ? {
+                title: prevRoom.title,
+                welcomeMessage: prevRoom.welcomeMessage,
+                rules: prevRoom.rules,
+                themeId: prevRoom.themeId,
+                layout: prevRoom.layout,
+                seatMode: prevRoom.seatMode,
+                audioMode: prevRoom.audioMode,
+                autoHqQuality: prevRoom.autoHqQuality,
+                soundboardEnabledForGuests: prevRoom.soundboardEnabledForGuests,
+                slowModeSec: prevRoom.slowModeSec,
+                textChatMuted: prevRoom.textChatMuted,
+                passcode: prevRoom.passcode ?? lastKnownPasscodeRef.current ?? null,
+              }
+            : undefined,
+        },
+      },
+      true,
+      { passcode: lastKnownPasscodeRef.current },
+    );
+    if (res.ok && res.room) {
+      setRoom(res.room);
+      return true;
+    }
+    return false;
   }, []);
 
   const handleServerEvent = useCallback(
@@ -317,12 +400,14 @@ export function VoicePartyRoom() {
           break;
         case 'kicked':
           if (ev.targetId === clientId) {
+            wasRemovedRef.current = true;
             pushToast(`You were kicked from this room by ${ev.byName}.`, 'error');
             teardownRoom(false);
           }
           break;
         case 'banned':
           if (ev.targetId === clientId) {
+            wasRemovedRef.current = true;
             pushToast(`You were banned from this room by ${ev.byName}.`, 'error');
             teardownRoom(false);
           }
@@ -348,6 +433,8 @@ export function VoicePartyRoom() {
       setJoining(true);
       setJoinError(null);
       setRequiresPasscode(false);
+      wasRemovedRef.current = false;
+      lastKnownPasscodeRef.current = params.passcode;
 
       const unlocked = await resumeAudioContext();
       setAutoplayBlocked(!unlocked && isAudioSuspended());
@@ -357,6 +444,9 @@ export function VoicePartyRoom() {
       setSavedName(params.name);
       setSavedAvatar(params.avatarId);
       setSavedVip(params.vipLevel);
+      savedNameRef.current = params.name;
+      savedAvatarRef.current = params.avatarId;
+      savedVipRef.current = params.vipLevel;
       try {
         window.localStorage.setItem('zibbi_name', params.name);
         window.localStorage.setItem('zibbi_avatar', params.avatarId);
@@ -367,12 +457,27 @@ export function VoicePartyRoom() {
 
       transportRef.current?.destroy();
       webrtcRef.current?.destroy();
+      bgSessionRef.current?.stop();
 
       const targetRoomId = formatRoomId(params.roomId) || DEFAULT_ROOM_ID;
+      // Prime mobile background audio session directly inside user tap gesture
+      void bgSessionRef.current?.start({
+        roomTitle: params.roomTitle || `Party Room ${targetRoomId}`,
+        roomId: targetRoomId,
+        isSeated: false,
+        isMuted: false,
+      });
+
       const transport = new RoomTransport(targetRoomId, cid, {
         onStatus: (s) => setConnStatus(s),
         onSnapshot: (snap) => setRoom(snap),
         onEvent: (ev) => handleServerEvent(ev),
+        onNeedRejoin: performSilentRejoin,
+        onWakeUp: () => {
+          void resumeAudioContext();
+          void bgSessionRef.current?.ensurePlaying();
+          void webrtcRef.current?.onResumeFromBackground();
+        },
       });
       transportRef.current = transport;
 
@@ -413,6 +518,7 @@ export function VoicePartyRoom() {
 
       setJoining(false);
       if (!res.ok) {
+        bgSessionRef.current?.stop();
         transport.destroy();
         rtc.destroy();
         transportRef.current = null;
@@ -424,7 +530,22 @@ export function VoicePartyRoom() {
         return;
       }
 
-      if (res.room) setRoom(res.room);
+      if (res.room) {
+        setRoom(res.room);
+        lastKnownRoomRef.current = res.room;
+        await rtc.updateSettings({
+          roomAudioMode: res.room.audioMode ?? 'hq',
+          autoHqQuality: res.room.autoHqQuality ?? true,
+        });
+        bgSessionRef.current?.update({
+          roomTitle: res.room.title,
+          roomId: res.room.roomId,
+          trackTitle: res.room.music.isPlaying ? res.room.music.trackTitle : undefined,
+          isSeated: false,
+          isMuted: false,
+        });
+      }
+      inRoomRef.current = true;
       setInRoom(true);
       setMinimized(false);
       setClearedBeforeTs(0);
@@ -435,7 +556,12 @@ export function VoicePartyRoom() {
       } catch {
         // Ignore
       }
-      pushToast(`Joined ${targetRoomId} in Auto-HD audio mode.`, 'success');
+      const modeText = (res.room?.autoHqQuality ?? true)
+        ? 'Auto-HD audio mode'
+        : res.room?.audioMode === 'normal'
+          ? 'Normal (24kHz) audio mode'
+          : 'High Quality (48kHz) audio mode';
+      pushToast(`Joined ${targetRoomId} in ${modeText}.`, 'success');
     },
     [
       autoGainControl,
@@ -445,6 +571,7 @@ export function VoicePartyRoom() {
       micDeviceId,
       noiseSuppression,
       outputDeviceId,
+      performSilentRejoin,
       pushToast,
       studioEnhancer,
       voiceVolume,
@@ -477,7 +604,7 @@ export function VoicePartyRoom() {
     ? (room?.autoHqQuality ?? true)
     : (localAutoHqOverride ?? room?.autoHqQuality ?? true);
 
-  // Global unlock listener for Web Audio & Studio FX
+  // Global unlock listener for Web Audio, Studio FX & mobile background keepalive
   useEffect(() => {
     if (!inRoom) return;
     const unlock = () => {
@@ -487,6 +614,7 @@ export function VoicePartyRoom() {
           void webrtcRef.current?.onAudioUnlocked();
         }
       });
+      void bgSessionRef.current?.ensurePlaying();
     };
     window.addEventListener('pointerdown', unlock, { passive: true });
     window.addEventListener('keydown', unlock, { passive: true });
@@ -495,6 +623,24 @@ export function VoicePartyRoom() {
       window.removeEventListener('keydown', unlock);
     };
   }, [inRoom]);
+
+  // Keep Media Session metadata updated for Android/iOS lock-screen controls
+  useEffect(() => {
+    if (!inRoom || !room) return;
+    const activeSpeaker = Object.values(room.participants).find((p) => {
+      if (p.seatIndex === null) return false;
+      if (p.isBot && p.botSpeaking) return true;
+      return (audioLevels[p.id] ?? 0) > 0.1 && !p.isSelfMuted && !p.mutedByStaff;
+    });
+    bgSessionRef.current?.update({
+      roomTitle: room.title,
+      roomId: room.roomId,
+      trackTitle: room.music.isPlaying ? room.music.trackTitle : undefined,
+      activeSpeaker: activeSpeaker?.name,
+      isSeated,
+      isMuted,
+    });
+  }, [inRoom, room?.title, room?.roomId, room?.music.isPlaying, room?.music.trackTitle, isSeated, isMuted, audioLevels, room]);
 
   useEffect(() => {
     if (!inRoom || !webrtcRef.current) return;
@@ -590,23 +736,26 @@ export function VoicePartyRoom() {
   }, [inRoom, room?.music.trackId, room?.music.isPlaying, room?.music.startedAt, room?.music.offsetSec]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sendRoomAction = useCallback(
-    async (action: RoomActionPayload['action']) => {
-      if (!transportRef.current) return;
+    async (action: RoomActionPayload['action']): Promise<RoomActionResult | undefined> => {
+      if (!transportRef.current) return undefined;
       await resumeAudioContext();
       const res = await transportRef.current.sendAction(action);
-      if (res.ok && action.type === 'play_sfx' && me?.role !== 'owner' && me?.role !== 'deputy' && me?.role !== 'admin') {
+      const latestMe = meRef.current;
+      const latestRoom = roomRef.current;
+      if (res.ok && action.type === 'play_sfx' && latestMe?.role !== 'owner' && latestMe?.role !== 'deputy' && latestMe?.role !== 'admin') {
         setSfxCooldownUntil(Date.now() + SOUNDBOARD_COOLDOWN_MS);
         setNowTick(Date.now());
       }
-      if (res.ok && action.type === 'send_chat' && room && room.slowModeSec > 0 && me?.role === 'member') {
-        setSlowCooldownUntil(Date.now() + room.slowModeSec * 1000);
+      if (res.ok && action.type === 'send_chat' && latestRoom && latestRoom.slowModeSec > 0 && latestMe?.role === 'member') {
+        setSlowCooldownUntil(Date.now() + latestRoom.slowModeSec * 1000);
         setNowTick(Date.now());
       }
       if (res.ok && action.type === 'claim_red_envelope') {
         burstParticles(['🧧', '🪙', '✨']);
       }
+      return res;
     },
-    [me?.role, room],
+    [],
   );
 
   const handleRoomAudioModeChange = useCallback(
@@ -651,18 +800,29 @@ export function VoicePartyRoom() {
   }, [autoChatEnabled, inRoom, sendRoomAction]);
 
   const handleToggleSelfMute = useCallback(() => {
-    if (!me || me.seatIndex === null) {
+    const currentMe = meRef.current;
+    if (!currentMe || currentMe.seatIndex === null) {
       pushToast('Take a mic seat first to speak.', 'info');
       return;
     }
-    if (me.mutedByStaff) {
+    if (currentMe.mutedByStaff) {
       pushToast('Your mic is muted by room staff.', 'warn');
       return;
     }
-    const nextMuted = !me.isSelfMuted;
+    const prevMuted = Boolean(currentMe.isSelfMuted);
+    const nextMuted = !prevMuted;
     webrtcRef.current?.setImmediateMute(nextMuted);
-    void sendRoomAction({ type: 'toggle_self_mute', muted: nextMuted });
-  }, [me, pushToast, sendRoomAction]);
+    if (!nextMuted) {
+      void webrtcRef.current?.ensureLiveMic();
+    }
+    void sendRoomAction({ type: 'toggle_self_mute', muted: nextMuted }).then((res) => {
+      if (res && !res.ok) {
+        webrtcRef.current?.setImmediateMute(prevMuted);
+      }
+    });
+  }, [pushToast, sendRoomAction]);
+
+  handleToggleSelfMuteRef.current = handleToggleSelfMute;
 
   // Desktop `M` shortcut
   useEffect(() => {
@@ -682,6 +842,7 @@ export function VoicePartyRoom() {
 
   const handleEnableAudio = async () => {
     const ok = await resumeAudioContext();
+    await bgSessionRef.current?.ensurePlaying();
     await webrtcRef.current?.onAudioUnlocked();
     if (customAudioRef.current && room?.music.isPlaying && room.music.trackId.startsWith('custom:')) {
       await customAudioRef.current.play().catch(() => {});
@@ -691,6 +852,7 @@ export function VoicePartyRoom() {
       pushToast('Live HD audio enabled!', 'success');
     }
   };
+  handleEnableAudioRef.current = handleEnableAudio;
 
   const handleCopy = async (kind: 'id' | 'url') => {
     if (!room) return;

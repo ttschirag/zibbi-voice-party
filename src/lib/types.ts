@@ -230,7 +230,28 @@ export type ServerEvent =
   | { type: 'banned'; eventId: string; targetId: string; byName: string }
   | { type: 'invited_to_seat'; eventId: string; targetId: string; seatIndex: number; byName: string }
   | { type: 'toast'; eventId: string; targetId?: string; message: string; level?: 'info' | 'warn' | 'success' | 'error' }
+  | { type: 'action_ack'; eventId: string; requestId: string; result: RoomActionResult }
   | { type: 'error'; eventId: string; code?: string; message: string };
+
+export interface RoomRestorePayload {
+  seatIndex?: number | null;
+  isSelfMuted?: boolean;
+  roleHint?: RoomRole;
+  roomSettings?: {
+    title?: string;
+    welcomeMessage?: string;
+    rules?: string[];
+    themeId?: ThemeId;
+    layout?: StageLayout;
+    seatMode?: SeatMode;
+    audioMode?: AudioQualityMode;
+    autoHqQuality?: boolean;
+    soundboardEnabledForGuests?: boolean;
+    slowModeSec?: SlowModeSec;
+    textChatMuted?: boolean;
+    passcode?: string | null;
+  };
+}
 
 export interface RoomActionPayload {
   roomId: string;
@@ -240,7 +261,17 @@ export interface RoomActionPayload {
   actorVipLevel?: number;
   passcode?: string;
   action:
-    | { type: 'join_room'; name: string; avatarId: string; vipLevel?: number; isCreate?: boolean; title?: string; passcode?: string }
+    | {
+        type: 'join_room';
+        name: string;
+        avatarId: string;
+        vipLevel?: number;
+        isCreate?: boolean;
+        isSilentReconnect?: boolean;
+        title?: string;
+        passcode?: string;
+        restore?: RoomRestorePayload;
+      }
     | { type: 'leave_room' }
     | { type: 'heartbeat' }
     | { type: 'take_seat'; seatIndex: number }

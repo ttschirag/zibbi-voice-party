@@ -35,7 +35,7 @@ export interface RoomRuntime {
 
 const MAX_CHAT = 160;
 const MAX_EVENTS = 180;
-const STALE_USER_MS = 60_000;
+const STALE_USER_MS = 20 * 60_000;
 
 export function makeId(prefix = 'ev'): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
@@ -262,7 +262,10 @@ export function extractMentions(room: RoomSnapshot, text: string): string[] {
   return Array.from(found);
 }
 
-export function checkTimersAndPresence(runtime: RoomRuntime): boolean {
+export function checkTimersAndPresence(
+  runtime: RoomRuntime,
+  isUserConnected?: (userId: string) => boolean,
+): boolean {
   const now = Date.now();
   let changed = false;
   const room = runtime.state;
@@ -285,9 +288,13 @@ export function checkTimersAndPresence(runtime: RoomRuntime): boolean {
     changed = true;
   }
 
-  // Prune stale human participants (never bots)
+  // Prune stale human participants (never bots or currently connected sockets)
   for (const p of Object.values(room.participants)) {
     if (p.isBot) continue;
+    if (isUserConnected?.(p.id)) {
+      p.lastSeen = now;
+      continue;
+    }
     if (now - p.lastSeen > STALE_USER_MS) {
       clearUserFromSeats(room, p.id);
       room.seatQueue = room.seatQueue.filter((q) => q.userId !== p.id);
@@ -310,7 +317,11 @@ function recordEvent(runtime: RoomRuntime, event: ServerEvent, targetId?: string
   }
 }
 
-export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload): RoomActionResult {
+export function applyRoomAction(
+  runtime: RoomRuntime,
+  payload: RoomActionPayload,
+  opts?: { isUserConnected?: (userId: string) => boolean },
+): RoomActionResult {
   const now = Date.now();
   const room = runtime.state;
   const actorId = payload.actorId?.trim();
@@ -318,7 +329,7 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
     return { ok: false, error: 'Missing actorId' };
   }
 
-  checkTimersAndPresence(runtime);
+  checkTimersAndPresence(runtime, opts?.isUserConnected);
   runtime.lastActiveAt = now;
 
   const action = payload.action;
@@ -326,6 +337,26 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
   let stateChanged = false;
 
   const getActor = (): Participant | undefined => room.participants[actorId];
+
+  const actionsAllowedWithoutActor = new Set([
+    'join_room',
+    'leave_room',
+    'cancel_seat_request',
+    'spawn_bot',
+    'toggle_bot_speaking',
+    'simulate_vip_entrance',
+    'simulate_bot_chat',
+    'simulate_bot_reaction',
+    'clear_bots',
+  ]);
+  if (!actionsAllowedWithoutActor.has(action.type) && !getActor()) {
+    return {
+      ok: false,
+      code: 'NOT_IN_ROOM',
+      error: 'Reconnecting to room...',
+      room: sanitizeRoomForUser(room, actorId),
+    };
+  }
 
   const emitSnapshot = () => {
     room.seq += 1;
@@ -347,6 +378,7 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
       }
 
       const existing = room.participants[actorId];
+      const isFreshEmptyRoom = room.ownerId === null && Object.keys(room.participants).length === 0;
       const isExistingOwner = room.ownerId === actorId;
       const providedCode = (action.passcode ?? payload.passcode ?? '').trim();
 
@@ -361,16 +393,55 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
       const cleanName = (action.name || payload.actorName || 'Guest').trim().slice(0, 24) || 'Guest';
       const avatarId = action.avatarId || payload.actorAvatarId || 'nova';
       const requestedVip = typeof action.vipLevel === 'number' ? Math.max(0, Math.min(8, Math.floor(action.vipLevel))) : 0;
+      const restore = action.restore;
+      const isSilentReconnect = Boolean(action.isSilentReconnect);
 
-      // Assign Owner if fresh room or matching ownerId
+      // Assign Owner if fresh room, matching ownerId, explicit create, or silent owner restore on recycled container
       let role: RoomRole = existing?.role ?? 'member';
-      if (room.ownerId === null || action.isCreate || room.ownerId === actorId) {
+      const canRestoreOwner = room.ownerId === null && restore?.roleHint === 'owner';
+      const shouldClaimOwner = isSilentReconnect
+        ? room.ownerId === actorId || canRestoreOwner
+        : room.ownerId === null || action.isCreate || room.ownerId === actorId;
+      if (shouldClaimOwner) {
         room.ownerId = actorId;
         room.ownerName = cleanName;
         role = 'owner';
+      } else if (isSilentReconnect && !existing && restore?.roleHint && (restore.roleHint === 'deputy' || restore.roleHint === 'admin')) {
+        // Do not escalate privileges in an occupied room owned by someone else
+        role = 'member';
       }
 
-      if (action.title && role === 'owner') {
+      // Restore room settings ONLY when recovering a freshly created/recycled room with no owner yet
+      if ((isFreshEmptyRoom || canRestoreOwner) && restore?.roomSettings) {
+        const rs = restore.roomSettings;
+        if (rs.title?.trim()) room.title = rs.title.trim().slice(0, 48);
+        if (rs.welcomeMessage !== undefined) room.welcomeMessage = rs.welcomeMessage.trim().slice(0, 180);
+        if (Array.isArray(rs.rules) && rs.rules.length > 0) {
+          room.rules = rs.rules.map((r) => r.trim().slice(0, 120)).filter(Boolean).slice(0, 8);
+        }
+        if (rs.themeId) room.themeId = rs.themeId;
+        if (rs.layout && (rs.layout === 9 || rs.layout === 12 || rs.layout === 2) && rs.layout !== room.layout) {
+          const { seats } = createSeats(rs.layout, room.seats);
+          room.seats = seats;
+          room.layout = rs.layout;
+        }
+        if (rs.seatMode === 'free' || rs.seatMode === 'approval') room.seatMode = rs.seatMode;
+        if (rs.audioMode === 'normal' || rs.audioMode === 'hq') room.audioMode = rs.audioMode;
+        if (typeof rs.autoHqQuality === 'boolean') room.autoHqQuality = rs.autoHqQuality;
+        if (typeof rs.soundboardEnabledForGuests === 'boolean') {
+          room.soundboardEnabledForGuests = rs.soundboardEnabledForGuests;
+        }
+        if (rs.slowModeSec === 0 || rs.slowModeSec === 5 || rs.slowModeSec === 10) {
+          room.slowModeSec = rs.slowModeSec;
+        }
+        if (typeof rs.textChatMuted === 'boolean') room.textChatMuted = rs.textChatMuted;
+        if (rs.passcode && /^\d{4}$/.test(rs.passcode)) {
+          room.passcode = rs.passcode;
+          room.hasPasscode = true;
+        }
+      }
+
+      if (action.title && role === 'owner' && !isSilentReconnect) {
         room.title = action.title.trim().slice(0, 48) || room.title;
       }
 
@@ -384,39 +455,54 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
           joinedAt: now,
           lastSeen: now,
           mutedByStaff: false,
-          isSelfMuted: false,
-          seatIndex: null, // Strict Audio Role Separation: enter as silent listener!
+          isSelfMuted: Boolean(isSilentReconnect && restore?.isSelfMuted),
+          seatIndex: null, // Strict Audio Role Separation: enter as silent listener unless restoring an approved seat
           charmScore: 0,
         };
         room.participants[actorId] = participant;
-        room.heatScore += 15;
-        pushChat(room, {
-          kind: 'join',
-          senderId: actorId,
-          senderName: cleanName,
-          senderAvatarId: avatarId,
-          senderRole: role,
-          senderVipLevel: participant.vipLevel,
-          text: `entered the room`,
-        });
 
-        if (participant.vipLevel >= 2 || role !== 'member') {
-          const entranceEvent: ServerEvent = {
-            type: 'vip_entrance',
-            eventId: makeId('vip'),
-            seq: room.seq + 1,
-            entrance: {
-              id: makeId('ent'),
-              userId: actorId,
-              userName: cleanName,
-              avatarId,
-              vipLevel: participant.vipLevel,
-              role,
-              timestamp: now,
-            },
-          };
-          sideEvents.push(entranceEvent);
-          recordEvent(runtime, entranceEvent);
+        // Safely restore previous seat during transparent reconnect if seat is available & allowed
+        if (isSilentReconnect && typeof restore?.seatIndex === 'number') {
+          const seatIdx = restore.seatIndex;
+          const targetSeat = room.seats[seatIdx];
+          const canSeatHost = seatIdx !== 0 || isDeputyOrHigher(role);
+          const freeMicOrStaff = room.seatMode === 'free' || isStaff(role);
+          if (targetSeat && !targetSeat.occupantId && !targetSeat.locked && canSeatHost && freeMicOrStaff) {
+            seatUser(room, actorId, seatIdx);
+            participant.isSelfMuted = Boolean(restore.isSelfMuted);
+          }
+        }
+
+        if (!isSilentReconnect) {
+          room.heatScore += 15;
+          pushChat(room, {
+            kind: 'join',
+            senderId: actorId,
+            senderName: cleanName,
+            senderAvatarId: avatarId,
+            senderRole: role,
+            senderVipLevel: participant.vipLevel,
+            text: `entered the room`,
+          });
+
+          if (participant.vipLevel >= 2 || role !== 'member') {
+            const entranceEvent: ServerEvent = {
+              type: 'vip_entrance',
+              eventId: makeId('vip'),
+              seq: room.seq + 1,
+              entrance: {
+                id: makeId('ent'),
+                userId: actorId,
+                userName: cleanName,
+                avatarId,
+                vipLevel: participant.vipLevel,
+                role,
+                timestamp: now,
+              },
+            };
+            sideEvents.push(entranceEvent);
+            recordEvent(runtime, entranceEvent);
+          }
         }
       } else {
         existing.name = cleanName;
@@ -446,9 +532,16 @@ export function applyRoomAction(runtime: RoomRuntime, payload: RoomActionPayload
 
     case 'heartbeat': {
       const p = getActor();
-      if (p) {
-        p.lastSeen = now;
+      if (!p) {
+        return {
+          ok: false,
+          code: 'NOT_IN_ROOM',
+          error: 'Not in room.',
+          room: sanitizeRoomForUser(room, actorId),
+          events: sideEvents,
+        };
       }
+      p.lastSeen = now;
       return {
         ok: true,
         room: sanitizeRoomForUser(room, actorId),

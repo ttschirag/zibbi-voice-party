@@ -1,5 +1,5 @@
 import type { AudioQualityMode, WebRTCSignalPayload } from '../types';
-import { applySinkId, getAudioContext } from './audio-engine';
+import { applySinkId, getAudioContext, onAudioContextStateChange, resumeAudioContext } from './audio-engine';
 
 export interface VoiceProcessingSettings {
   echoCancellation: boolean;
@@ -195,6 +195,9 @@ export class WebRTCVoiceEngine {
   private rafId: number | null = null;
   private statsTimer: number | null = null;
   private lastLevelEmit = 0;
+  private destroyed = false;
+  private unsubCtxState: (() => void) | null = null;
+  private visCleanup: (() => void) | null = null;
 
   private isSeated = false;
   private isMuted = false;
@@ -204,7 +207,8 @@ export class WebRTCVoiceEngine {
   private healthyStreak = 0;
   private poorStreak = 0;
   private activeSampleRate = 48000;
-  private startingStream = false;
+  private startStreamPromise: Promise<boolean> | null = null;
+  private micNeedsRecovery = false;
 
   private settings: VoiceProcessingSettings = {
     echoCancellation: true,
@@ -246,9 +250,39 @@ export class WebRTCVoiceEngine {
       this.audioContainer = container;
     }
 
+    // Never let a suspended/interrupted AudioContext silence the user's mic via Studio FX
+    this.unsubCtxState = onAudioContextStateChange((state) => {
+      if (this.destroyed) return;
+      if (state !== 'running' && this.studioFxActive && this.isSeated && this.hasLiveMicTrack()) {
+        this.rebuildOutboundStream();
+        void this.syncLocalTrackToPeers(false);
+      } else if (state === 'running' && this.isSeated && this.hasLiveMicTrack()) {
+        if (this.effectiveMode === 'hq' && this.settings.studioEnhancer && !this.studioFxActive) {
+          this.rebuildOutboundStream();
+          void this.syncLocalTrackToPeers(false);
+        }
+      }
+    });
+
+    if (typeof document !== 'undefined') {
+      const onVis = () => {
+        if (this.destroyed) return;
+        if (document.visibilityState === 'visible') {
+          void this.onResumeFromBackground();
+        }
+      };
+      document.addEventListener('visibilitychange', onVis);
+      this.visCleanup = () => document.removeEventListener('visibilitychange', onVis);
+    }
+
     this.startLevelLoop();
     this.startStatsLoop();
     this.emitDiagnostics(null, null, null);
+  }
+
+  private hasLiveMicTrack(): boolean {
+    if (!this.rawStream) return false;
+    return this.rawStream.getAudioTracks().some((t) => t.readyState === 'live');
   }
 
   private getMeta(peerId: string): PeerMeta {
@@ -272,7 +306,9 @@ export class WebRTCVoiceEngine {
 
   private startLevelLoop(): void {
     const tick = (ts: number) => {
+      if (this.destroyed) return;
       this.rafId = window.requestAnimationFrame(tick);
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (ts - this.lastLevelEmit < 75) return; // ~13Hz — smooth neon rings
       this.lastLevelEmit = ts;
 
@@ -596,12 +632,50 @@ export class WebRTCVoiceEngine {
     this.emitDiagnostics(null, null, null);
   }
 
+  /** Called when unmuting or returning from mobile background to ensure hardware mic track is still live */
+  async ensureLiveMic(): Promise<boolean> {
+    if (!this.isSeated) return false;
+    if (this.hasLiveMicTrack() && !this.micNeedsRecovery) {
+      this.applyMuteState();
+      return true;
+    }
+    this.micNeedsRecovery = false;
+    const ok = await this.startLocalStream();
+    if (ok) {
+      this.applyMuteState();
+      await this.syncLocalTrackToPeers(false);
+    }
+    this.emitDiagnostics(null, null, null);
+    return ok;
+  }
+
+  /** Full mobile background wake-up: resume audio, recover killed mic track, and kick disconnected peers */
+  async onResumeFromBackground(): Promise<void> {
+    if (this.destroyed) return;
+    await resumeAudioContext();
+    await this.unlockAllRemoteAudio();
+    if (this.isSeated && (!this.hasLiveMicTrack() || this.micNeedsRecovery)) {
+      await this.ensureLiveMic();
+    } else if (this.isSeated && this.hasLiveMicTrack()) {
+      this.applyMuteState();
+      this.rebuildOutboundStream();
+      await this.syncLocalTrackToPeers(false);
+    }
+    for (const [peerId, pc] of this.peers.entries()) {
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
+        this.attemptIceRestart(peerId, pc);
+      }
+    }
+    this.emitDiagnostics(null, null, null);
+  }
+
   async updateRoleAndMute(isSeated: boolean, isMuted: boolean): Promise<boolean> {
     const wasSeated = this.isSeated;
     this.isSeated = isSeated;
     this.isMuted = isMuted;
 
     if (!isSeated) {
+      this.micNeedsRecovery = false;
       // Strict audio role separation: release hardware mic immediately!
       this.stopLocalStream();
       for (const pc of this.peers.values()) {
@@ -619,7 +693,8 @@ export class WebRTCVoiceEngine {
       return true;
     }
 
-    if (!wasSeated || !this.rawStream) {
+    if (!wasSeated || !this.hasLiveMicTrack() || this.micNeedsRecovery) {
+      this.micNeedsRecovery = false;
       const ok = await this.startLocalStream();
       if (!ok) {
         this.emitDiagnostics(null, null, null);
@@ -638,36 +713,50 @@ export class WebRTCVoiceEngine {
       this.onMicError('Microphone API unavailable in this browser.');
       return false;
     }
-    if (this.startingStream) return Boolean(this.rawStream);
-    this.startingStream = true;
+    if (this.startStreamPromise) return this.startStreamPromise;
 
-    try {
-      this.stopLocalStream();
-      const baseDsp: MediaTrackConstraints = {
-        echoCancellation: this.settings.echoCancellation,
-        noiseSuppression: this.settings.noiseSuppression,
-        autoGainControl: this.settings.autoGainControl,
-        ...(this.settings.micDeviceId ? { deviceId: { exact: this.settings.micDeviceId } } : {}),
-      };
+    this.startStreamPromise = (async () => {
+      try {
+        this.stopLocalStream();
+        const baseDsp: MediaTrackConstraints = {
+          echoCancellation: this.settings.echoCancellation,
+          noiseSuppression: this.settings.noiseSuppression,
+          autoGainControl: this.settings.autoGainControl,
+          ...(this.settings.micDeviceId ? { deviceId: { exact: this.settings.micDeviceId } } : {}),
+        };
 
-      let stream: MediaStream;
-      if (this.effectiveMode === 'hq') {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              ...baseDsp,
-              sampleRate: { ideal: 48000 },
-              sampleSize: { ideal: 16 },
-              channelCount: { ideal: 2 },
-            },
-            video: false,
-          });
-        } catch {
+        let stream: MediaStream;
+        if (this.effectiveMode === 'hq') {
           try {
             stream = await navigator.mediaDevices.getUserMedia({
               audio: {
                 ...baseDsp,
                 sampleRate: { ideal: 48000 },
+                sampleSize: { ideal: 16 },
+                channelCount: { ideal: 2 },
+              },
+              video: false,
+            });
+          } catch {
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                  ...baseDsp,
+                  sampleRate: { ideal: 48000 },
+                  channelCount: { ideal: 1 },
+                },
+                video: false,
+              });
+            } catch {
+              stream = await navigator.mediaDevices.getUserMedia({ audio: baseDsp, video: false });
+            }
+          }
+        } else {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                ...baseDsp,
+                sampleRate: { ideal: 24000 },
                 channelCount: { ideal: 1 },
               },
               video: false,
@@ -676,36 +765,43 @@ export class WebRTCVoiceEngine {
             stream = await navigator.mediaDevices.getUserMedia({ audio: baseDsp, video: false });
           }
         }
-      } else {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              ...baseDsp,
-              sampleRate: { ideal: 24000 },
-              channelCount: { ideal: 1 },
-            },
-            video: false,
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: baseDsp, video: false });
-        }
-      }
 
-      this.rawStream = stream;
-      this.rebuildOutboundStream();
-      return true;
-    } catch (err) {
-      const message =
-        err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')
-          ? 'Microphone permission denied. You are seated in listen-only mode until you grant mic access.'
-          : err instanceof DOMException && err.name === 'NotFoundError'
-            ? 'No microphone detected on this device. You can still listen and use chat/soundboard.'
-            : 'Could not start microphone capture.';
-      this.onMicError(message);
-      return false;
-    } finally {
-      this.startingStream = false;
-    }
+        // Handle OS killing mic track during phone call / screen lock / Bluetooth switch
+        for (const track of stream.getAudioTracks()) {
+          track.onended = () => {
+            if (this.destroyed || this.rawStream !== stream) return;
+            if (this.isSeated) {
+              this.micNeedsRecovery = true;
+              if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+                void this.ensureLiveMic();
+              }
+            }
+          };
+        }
+
+        if (this.destroyed || !this.isSeated) {
+          for (const t of stream.getTracks()) t.stop();
+          return false;
+        }
+
+        this.rawStream = stream;
+        this.rebuildOutboundStream();
+        return true;
+      } catch (err) {
+        const message =
+          err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')
+            ? 'Microphone permission denied. You are seated in listen-only mode until you grant mic access.'
+            : err instanceof DOMException && err.name === 'NotFoundError'
+              ? 'No microphone detected on this device. You can still listen and use chat/soundboard.'
+              : 'Could not start microphone capture.';
+        this.onMicError(message);
+        return false;
+      } finally {
+        this.startStreamPromise = null;
+      }
+    })();
+
+    return this.startStreamPromise;
   }
 
   private stopLocalStream(): void {
@@ -713,6 +809,7 @@ export class WebRTCVoiceEngine {
     this.teardownStudioChain();
     if (this.rawStream) {
       for (const t of this.rawStream.getTracks()) {
+        t.onended = null;
         t.stop();
       }
       this.rawStream = null;
@@ -817,6 +914,13 @@ export class WebRTCVoiceEngine {
     const audioTrack = this.outboundStream?.getAudioTracks()[0] ?? null;
     for (const [peerId, pc] of this.peers.entries()) {
       const transceiver = pc.getTransceivers().find((t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio');
+      if (transceiver && transceiver.direction !== 'sendrecv' && transceiver.direction !== 'stopped') {
+        try {
+          transceiver.direction = 'sendrecv';
+        } catch {
+          // Ignore
+        }
+      }
       const sender = transceiver?.sender ?? pc.getSenders().find((s) => s.track?.kind === 'audio' || s.track === null);
       if (sender) {
         try {
@@ -931,12 +1035,18 @@ export class WebRTCVoiceEngine {
       audio.autoplay = true;
       audio.muted = false;
       audio.setAttribute('playsinline', 'true');
+      audio.setAttribute('webkit-playsinline', 'true');
       audio.volume = Math.max(0, Math.min(1, this.settings.voiceVolume));
       if (this.settings.outputDeviceId) {
         void applySinkId(audio, this.settings.outputDeviceId);
       }
       audio.onloadedmetadata = () => {
         audio?.play().catch(() => this.onAutoplayBlocked());
+      };
+      audio.onpause = () => {
+        if (!this.destroyed && audio?.srcObject) {
+          audio.play().catch(() => {});
+        }
       };
       this.audioContainer?.appendChild(audio);
       this.remoteAudios.set(peerId, audio);
@@ -1127,6 +1237,7 @@ export class WebRTCVoiceEngine {
     }
     const audio = this.remoteAudios.get(peerId);
     if (audio) {
+      audio.onpause = null;
       audio.srcObject = null;
       audio.remove();
       this.remoteAudios.delete(peerId);
@@ -1135,6 +1246,11 @@ export class WebRTCVoiceEngine {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    this.unsubCtxState?.();
+    this.unsubCtxState = null;
+    this.visCleanup?.();
+    this.visCleanup = null;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;

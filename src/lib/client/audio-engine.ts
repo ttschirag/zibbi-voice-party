@@ -4,6 +4,14 @@ import type { SoundEffectId } from '../types';
 let sharedCtx: AudioContext | null = null;
 let noiseBuffer: AudioBuffer | null = null;
 let sfxLimiter: DynamicsCompressorNode | null = null;
+const ctxStateListeners = new Set<(state: AudioContextState) => void>();
+
+export function onAudioContextStateChange(listener: (state: AudioContextState) => void): () => void {
+  ctxStateListeners.add(listener);
+  return () => {
+    ctxStateListeners.delete(listener);
+  };
+}
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -16,6 +24,16 @@ export function getAudioContext(): AudioContext | null {
       sharedCtx = new AudioCtx();
     }
     sfxLimiter = null;
+    const ctxRef = sharedCtx;
+    ctxRef.onstatechange = () => {
+      for (const listener of ctxStateListeners) {
+        try {
+          listener(ctxRef.state);
+        } catch {
+          // Ignore listener failure
+        }
+      }
+    };
   }
   return sharedCtx;
 }
@@ -23,7 +41,7 @@ export function getAudioContext(): AudioContext | null {
 export async function resumeAudioContext(): Promise<boolean> {
   const ctx = getAudioContext();
   if (!ctx) return false;
-  if (ctx.state === 'suspended') {
+  if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
     try {
       await ctx.resume();
     } catch {
@@ -35,7 +53,7 @@ export async function resumeAudioContext(): Promise<boolean> {
 
 export function isAudioSuspended(): boolean {
   const ctx = getAudioContext();
-  return Boolean(ctx && ctx.state === 'suspended');
+  return Boolean(ctx && (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted'));
 }
 
 function getSfxDestination(ctx: AudioContext): AudioNode {
@@ -296,13 +314,39 @@ const TRACK_PATTERNS: Record<string, { chords: number[][]; bass: number[]; style
   },
 };
 
+function createMusicWorkerTimer(intervalMs: number, onTick: () => void): () => void {
+  if (typeof window !== 'undefined' && typeof Worker !== 'undefined' && typeof Blob !== 'undefined') {
+    try {
+      const code = `const id = setInterval(() => postMessage('tick'), ${intervalMs}); self.onmessage = () => clearInterval(id);`;
+      const blob = new Blob([code], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      const worker = new Worker(url);
+      worker.onmessage = () => onTick();
+      return () => {
+        try {
+          worker.postMessage('stop');
+          worker.terminate();
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore
+        }
+      };
+    } catch {
+      // Fallback
+    }
+  }
+  const timer = window.setInterval(onTick, intervalMs);
+  return () => window.clearInterval(timer);
+}
+
 export class MusicSynthEngine {
-  private timer: number | null = null;
+  private stopTimer: (() => void) | null = null;
   private gainNode: GainNode | null = null;
   private lpNode: BiquadFilterNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private currentTrackId: string | null = null;
   private step = 0;
+  private nextStepTime = 0;
   private volume = 0.45;
   private ducked = false;
   private playing = false;
@@ -329,7 +373,7 @@ export class MusicSynthEngine {
     this.stop();
     const ctx = getAudioContext();
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       void ctx.resume();
     }
     const track = BUILT_IN_TRACKS.find((t) => t.id === trackId) ?? BUILT_IN_TRACKS[0];
@@ -356,15 +400,15 @@ export class MusicSynthEngine {
     this.lpNode = lp;
     this.limiterNode = limiter;
 
-    const beatMs = Math.round((60 / track.bpm) * 1000);
-    const stepMs = Math.round(beatMs / 2); // eighth-note grid
-    this.step = Math.floor((elapsedSec * 1000) / stepMs);
+    const beatSec = 60 / track.bpm;
+    const stepSec = beatSec / 2; // eighth-note grid
+    this.step = Math.floor(elapsedSec / stepSec);
+    this.nextStepTime = ctx.currentTime + 0.04;
 
-    const tick = () => {
-      if (!this.playing || !this.gainNode) return;
-      const now = ctx.currentTime;
-      const bar = Math.floor(this.step / 8) % pattern.chords.length;
-      const beatInBar = this.step % 8;
+    const scheduleStep = (stepNum: number, atTime: number) => {
+      if (!this.gainNode) return;
+      const bar = Math.floor(stepNum / 8) % pattern.chords.length;
+      const beatInBar = stepNum % 8;
       const chord = pattern.chords[bar];
       const bassHz = pattern.bass[bar];
 
@@ -375,44 +419,51 @@ export class MusicSynthEngine {
           osc.type = pattern.style === 'synth' ? 'sawtooth' : pattern.style === 'acoustic' ? 'triangle' : 'sine';
           osc.frequency.value = hz;
           const env = ctx.createGain();
-          const dur = (stepMs * 8) / 1000;
-          env.gain.setValueAtTime(0.001, now);
-          env.gain.linearRampToValueAtTime(pattern.style === 'synth' ? 0.08 : 0.14, now + (pattern.style === 'acoustic' ? 0.03 : 0.25));
-          env.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.96);
+          const dur = stepSec * 8;
+          env.gain.setValueAtTime(0.001, atTime);
+          env.gain.linearRampToValueAtTime(
+            pattern.style === 'synth' ? 0.08 : 0.14,
+            atTime + (pattern.style === 'acoustic' ? 0.03 : 0.25),
+          );
+          env.gain.exponentialRampToValueAtTime(0.001, atTime + dur * 0.96);
           osc.connect(env);
           env.connect(this.gainNode!);
-          osc.start(now + (pattern.style === 'acoustic' ? idx * 0.05 : 0));
-          osc.stop(now + dur);
+          osc.start(atTime + (pattern.style === 'acoustic' ? idx * 0.05 : 0));
+          osc.stop(atTime + dur + 0.02);
         });
       }
 
       // Soft bassline
-      if (beatInBar === 0 || (pattern.style === 'synth' && beatInBar % 2 === 0) || (pattern.style === 'bounce' && beatInBar === 3)) {
+      if (
+        beatInBar === 0 ||
+        (pattern.style === 'synth' && beatInBar % 2 === 0) ||
+        (pattern.style === 'bounce' && beatInBar === 3)
+      ) {
         const bOsc = ctx.createOscillator();
         bOsc.type = pattern.style === 'synth' ? 'square' : 'triangle';
         bOsc.frequency.value = bassHz;
         const bEnv = ctx.createGain();
-        bEnv.gain.setValueAtTime(0.24, now);
-        bEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+        bEnv.gain.setValueAtTime(0.24, atTime);
+        bEnv.gain.exponentialRampToValueAtTime(0.001, atTime + 0.42);
         bOsc.connect(bEnv);
         bEnv.connect(this.gainNode!);
-        bOsc.start(now);
-        bOsc.stop(now + 0.45);
+        bOsc.start(atTime);
+        bOsc.stop(atTime + 0.45);
       }
 
       // Kick on 0 & 4
       if (beatInBar === 0 || beatInBar === 4 || (pattern.style === 'bounce' && beatInBar === 6)) {
         const kick = ctx.createOscillator();
         kick.type = 'sine';
-        kick.frequency.setValueAtTime(128, now);
-        kick.frequency.exponentialRampToValueAtTime(38, now + 0.14);
+        kick.frequency.setValueAtTime(128, atTime);
+        kick.frequency.exponentialRampToValueAtTime(38, atTime + 0.14);
         const kEnv = ctx.createGain();
-        kEnv.gain.setValueAtTime(pattern.style === 'acoustic' ? 0.18 : 0.35, now);
-        kEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+        kEnv.gain.setValueAtTime(pattern.style === 'acoustic' ? 0.18 : 0.35, atTime);
+        kEnv.gain.exponentialRampToValueAtTime(0.001, atTime + 0.18);
         kick.connect(kEnv);
         kEnv.connect(this.gainNode!);
-        kick.start(now);
-        kick.stop(now + 0.2);
+        kick.start(atTime);
+        kick.stop(atTime + 0.2);
       }
 
       // Soft hat on odd eighth notes
@@ -423,12 +474,12 @@ export class MusicSynthEngine {
         hp.type = 'highpass';
         hp.frequency.value = 6500;
         const hEnv = ctx.createGain();
-        hEnv.gain.setValueAtTime(0.075, now);
-        hEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+        hEnv.gain.setValueAtTime(0.075, atTime);
+        hEnv.gain.exponentialRampToValueAtTime(0.001, atTime + 0.055);
         hat.connect(hp);
         hp.connect(hEnv);
         hEnv.connect(this.gainNode!);
-        hat.start(now, Math.random() * 0.2, 0.06);
+        hat.start(atTime, Math.random() * 0.2, 0.06);
       }
 
       // Arpeggiated sparkle for synth/acoustic
@@ -438,28 +489,42 @@ export class MusicSynthEngine {
         aOsc.type = 'triangle';
         aOsc.frequency.value = arpHz;
         const aEnv = ctx.createGain();
-        aEnv.gain.setValueAtTime(0.055, now);
-        aEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        aEnv.gain.setValueAtTime(0.055, atTime);
+        aEnv.gain.exponentialRampToValueAtTime(0.001, atTime + 0.24);
         aOsc.connect(aEnv);
         aEnv.connect(this.gainNode!);
-        aOsc.start(now);
-        aOsc.stop(now + 0.26);
+        aOsc.start(atTime);
+        aOsc.stop(atTime + 0.26);
       }
-
-      this.step += 1;
     };
 
-    tick();
-    this.timer = window.setInterval(tick, stepMs);
+    const LOOKAHEAD_SEC = 1.6;
+    const schedulerTick = () => {
+      if (!this.playing || !this.gainNode) return;
+      if (ctx.state !== 'running') {
+        void ctx.resume();
+        return;
+      }
+      // If background suspended longer than a few bars, resync cleanly to currentTime
+      if (this.nextStepTime < ctx.currentTime - 0.5) {
+        this.nextStepTime = ctx.currentTime + 0.04;
+      }
+      while (this.nextStepTime < ctx.currentTime + LOOKAHEAD_SEC) {
+        scheduleStep(this.step, this.nextStepTime);
+        this.nextStepTime += stepSec;
+        this.step += 1;
+      }
+    };
+
+    schedulerTick();
+    this.stopTimer = createMusicWorkerTimer(400, schedulerTick);
   }
 
   stop(): void {
     this.playing = false;
     this.currentTrackId = null;
-    if (this.timer !== null) {
-      window.clearInterval(this.timer);
-      this.timer = null;
-    }
+    this.stopTimer?.();
+    this.stopTimer = null;
     for (const node of [this.gainNode, this.lpNode, this.limiterNode]) {
       if (node) {
         try {

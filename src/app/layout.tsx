@@ -5,6 +5,11 @@ export const metadata: Metadata = {
   title: 'Zibbi — Live Voice Party Room',
   description:
     'Interactive cross-device Live Voice Party Room core engine prototype with WebRTC voice seats, realtime sync, background music, soundboard, PK battles, and room moderation.',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Zibbi',
+  },
 };
 
 export const viewport: Viewport = {
